@@ -137,6 +137,12 @@ impl IssueRun<'_> {
             if state.session_count >= b.max_sessions {
                 return Ok(self.out_of_budget(n, state, worktree, base, &format!("{} sessions", state.session_count)));
             }
+            let rounds = b.max_budget_rounds.max(1);
+            if state.total_cost_usd > max_cost * f64::from(rounds) {
+                // a resume after a crash or a failed PR step must not start one more session
+                let why = format!("${:.2} in {rounds} budget round(s) of ${max_cost:.2}", state.total_cost_usd);
+                return Ok(self.out_of_budget(n, state, worktree, base, &why));
+            }
             let labels = crate::forge::label_names(&current.labels);
             let choice = match team_core::provider::choose(&ctx.cfg, &setup.repo, &labels) {
                 Ok(c) => c,
@@ -195,7 +201,6 @@ impl IssueRun<'_> {
                 self.store.save(state);
                 return Ok(Flow::Continue);
             }
-            let rounds = b.max_budget_rounds.max(1);
             if state.total_cost_usd > max_cost * f64::from(state.budget_rounds + 1) {
                 if state.budget_rounds + 1 < rounds {
                     self.budget_checkpoint(n, state, max_cost, rounds, worktree, base);
@@ -231,9 +236,7 @@ impl IssueRun<'_> {
         let left = rounds - done;
         let last = if left == 1 { " This is the last round." } else { "" };
         let body = format!(
-            "💾 **Budget round {done} of {rounds} used** (${:.2}, ${per_round:.2} per round, {} sessions) without finishing.{wip}
-
-The agent goes on: the next session first checks the branch against this issue and either finishes it or completes a self-contained, tested part and lists the rest as follow-ups.{last}",
+            "💾 **Budget round {done} of {rounds} used** (${:.2}, ${per_round:.2} per round, {} sessions) without finishing.{wip}\n\nThe agent goes on: the next session first checks the branch against this issue and either finishes it or completes a self-contained, tested part and lists the rest as follow-ups.{last}",
             state.total_cost_usd, state.session_count
         );
         let _ = self.setup.forge.comment(n, &body);
@@ -246,24 +249,32 @@ The agent goes on: the next session first checks the branch against this issue a
 
     /// Every budget round (or the session cap) is used up unfinished: the work so far goes to
     /// review as a PR, marked unfinished, so the reviewer and the product owner can finish it
-    /// or split the rest into new issues. No hand-over to a human.
+    /// or split the rest into new issues. With nothing written at all the issue goes back to the
+    /// product owner (needs-human, which its budget rule picks up).
     fn out_of_budget(&self, n: u64, state: &mut SessionState, worktree: &std::path::Path, base: &str, why: &str) -> Flow {
+        let dirty = run_git(Some(worktree), &["status", "--porcelain"], false).map(|s| !s.trim().is_empty()).unwrap_or(true);
+        if !dirty && finish::commits_ahead(worktree, base).is_ok_and(|ahead| ahead == 0) {
+            // finish() would close an untouched issue as "already resolved"
+            let _ = self.setup.forge.comment(n, &format!(
+                "⏳ **Budget used up** ({why}) without any change on the branch. The issue needs a different approach or a smaller scope: the product owner re-scopes or splits it."
+            ));
+            state.note(&format!("Budget used up ({why}) without changes: back to the product owner"));
+            state.handed_to_human = true;
+            self.store.save(state);
+            pickup::release(self.ctx, self.setup.forge.as_ref(), n, Release::Human);
+            return Flow::Stop;
+        }
         let wip = self.push_wip(n, state, worktree, base, "budget used up");
         let body = format!(
-            "⏳ **Budget used up** ({why}, {} tokens, mostly cached context) without finishing.{wip}
-
-The work so far goes to review as a PR marked unfinished; the remaining scope should become follow-up issues.",
+            "⏳ **Budget used up** ({why}, {} tokens, mostly cached context) without finishing.{wip}\n\nThe work so far goes to review as a PR marked unfinished; the remaining scope should become follow-up issues.",
             thousands(state.total_tokens)
         );
         let _ = self.setup.forge.comment(n, &body);
         state.note(&format!("Budget used up ({why}): the unfinished work goes to review"));
         // kept by pr_summary whether or not the last session wrote a summary block
         state.last_output = format!(
-            "=== PR SUMMARY ===
-**Unfinished:** the budget is used up ({why}). This PR holds the work so far; the remaining scope belongs in follow-up issues.
-
-{}
-=== END ===",
+            "=== PR SUMMARY ===\n{} the budget is used up ({why}). This PR holds the work so far; the remaining scope belongs in follow-up issues.\n\n{}\n=== END ===",
+            finish::UNFINISHED,
             crate::pr_text::pr_summary(&state.last_output)
         );
         self.store.save(state);

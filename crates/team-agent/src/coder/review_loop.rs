@@ -59,7 +59,14 @@ fn reviewer_model(ctx: &Ctx, repo: &str, issue: &Issue) -> String {
 
 /// The reviewer always runs on the subscription; a crash counts as BLOCKING (fail-safe).
 fn reviewer(ctx: &Ctx, repo: &str, issue: &Issue, pr: &PullRequest, wt: &Path) -> RoleResult<Verdict> {
-    let text = prompt::reviewer(ctx, issue, pr.number, &pr.head.name, &pr.base.name)?;
+    let mut text = prompt::reviewer(ctx, issue, pr.number, &pr.head.name, &pr.base.name)?;
+    if pr.body.as_deref().is_some_and(|b| b.contains(super::finish::UNFINISHED)) {
+        text.push_str(&format!("
+
+## This PR is unfinished
+Its description starts with {}: the worker ran out of budget and delivers part of the issue. Judge that part (correct, tested, safe to merge on its own); missing scope is not BLOCKING. Name what is left in your summary.
+", super::finish::UNFINISHED));
+    }
     let job = Job { policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Reviewer, labels: crate::forge::label_names(&issue.labels) }, repo: repo.into(), prompt: text, cwd: wt.to_path_buf(), model: reviewer_model(ctx, repo, issue), max_turns: ctx.cfg.budgets.reviewer_max_turns, env: ChildEnv::subscription(), label: label(repo, "review", pr.number), max_duration: None, tools: None };
     match ctx.llm.run(&job) {
         Ok(out) => Ok(review::parse(&out.text)),

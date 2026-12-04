@@ -37,6 +37,10 @@ pub fn finish(ctx: &Ctx, setup: &RepoSetup, store: &Store, issue: &Issue, state:
     claims::remove_from(&ctx.paths.state(), claims::CODER_FILE, &setup.repo, pr.number);
     if escalated {
         pickup::release(ctx, forge, n, Release::Human);
+    } else if state.last_output.contains(UNFINISHED) {
+        // the rest of the issue is still to do: the product owner re-queues or splits it
+        let _ = forge.comment(n, &format!("**Partial PR:** {} delivers part of this issue (the budget was used up). The issue stays open for the remaining scope.", pr.html_url));
+        pickup::release(ctx, forge, n, Release::Human);
     } else {
         // the PR is done; a failing comment/close must not send the issue back to coding
         let closed = forge.comment(n, &format!("Implementation complete. PR: {}", pr.html_url)).and_then(|_| forge.close_issue(n));
@@ -53,6 +57,9 @@ pub fn finish(ctx: &Ctx, setup: &RepoSetup, store: &Store, issue: &Issue, state:
     crate::log::info(&format!("{}#{n} erledigt: {}{}", setup.repo, pr.html_url, if escalated { " (an Menschen übergeben)" } else { "" }));
     Ok(())
 }
+
+/// Starts the PR summary of work that ran out of budget (`IssueRun::out_of_budget`).
+pub const UNFINISHED: &str = "**Unfinished:**";
 
 pub(super) fn commits_ahead(wt: &Path, base: &str) -> Result<u32, String> {
     let out = run_git(Some(wt), &["rev-list", "--count", &format!("origin/{base}..HEAD")], false)?;

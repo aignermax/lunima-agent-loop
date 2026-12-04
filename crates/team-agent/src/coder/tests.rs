@@ -274,8 +274,9 @@ fn session_cap_sends_the_unfinished_work_to_review_instead_of_a_human() {
     let mut w = world(FakeForge::new("o/r").with_issue(task(33, "x", &[])), llm);
     w.ctx.cfg.budgets.max_sessions = 2;
     assert!(coder().cycle(&w.ctx).unwrap());
-    assert!(!w.forge.labels(33).contains(&"needs-human".to_string()));
     assert!(w.forge.comment_bodies(33).iter().any(|c| c.contains("**Budget used up** (2 sessions")));
+    assert!(w.forge.comment_bodies(33).iter().any(|c| c.contains("**Partial PR:**")), "the issue stays open for the rest");
+    assert!(!w.forge.log().contains(&"close 33".to_string()));
     assert!(!w.forge.comment_bodies(33).iter().any(|c| c.contains("Attempt")), "not a failed attempt");
     let pr = the_pr(&w);
     assert!(pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "{:?}", pr.body);
@@ -438,8 +439,25 @@ fn the_last_budget_round_sends_the_unfinished_work_to_review() {
     let pr = the_pr(&w);
     assert!(pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "{:?}", pr.body);
     assert!(fake::pushed_file(&w.origin, &pr.head.name, "two.txt").is_some());
-    assert!(!w.forge.labels(24).contains(&"needs-human".to_string()));
+    assert!(w.llm.prompt(2).contains("**Unfinished:**"), "the reviewer judges the delivered part");
     assert_eq!(w.llm.calls(), 3, "two coder sessions and the review");
+    // approved, but only part of the issue: it stays open for the product owner
+    assert!(!w.forge.log().contains(&"close 24".to_string()));
+    assert!(w.forge.comment_bodies(24).iter().any(|c| c.contains("**Partial PR:**")));
+    assert!(w.forge.labels(24).contains(&"needs-human".to_string()));
+}
+
+#[test]
+fn a_budget_used_up_without_any_change_goes_back_instead_of_closing_as_resolved() {
+    let llm = FakeLlm::new().then(|_| Ok(Outcome { text: "still reading".into(), reached_max_turns: true, num_turns: 150, cost_usd: 45.0, ..Default::default() }));
+    let mut w = world(FakeForge::new("o/r").with_issue(task(25, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 1;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    assert!(!w.forge.log().contains(&"close 25".to_string()), "not 'already resolved'");
+    assert!(w.forge.s.lock().unwrap().prs.is_empty());
+    assert!(w.forge.comment_bodies(25).iter().any(|c| c.contains("without any change on the branch")));
+    assert!(w.forge.labels(25).contains(&"needs-human".to_string()));
 }
 
 #[test]
