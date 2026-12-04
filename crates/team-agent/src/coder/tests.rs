@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::fake::{self, FakeForge, FakeLlm};
-use crate::forge::Forge;
 use crate::llm::LlmError;
 use std::sync::Arc;
 use team_core::claude::Outcome;
@@ -270,18 +269,17 @@ fn silent_foreign_claim_is_requeued_after_a_day() {
 }
 
 #[test]
-fn session_cap_hands_over_and_requeue_starts_fresh() {
-    let mut w = world(FakeForge::new("o/r").with_issue(task(33, "x", &[])), FakeLlm::new().then(max_turns("a.txt")));
+fn session_cap_sends_the_unfinished_work_to_review_instead_of_a_human() {
+    let llm = FakeLlm::new().then(max_turns("a.txt")).then(max_turns("a.txt")).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(33, "x", &[])), llm);
     w.ctx.cfg.budgets.max_sessions = 2;
     assert!(coder().cycle(&w.ctx).unwrap());
-    assert!(w.forge.labels(33).contains(&"needs-human".to_string()));
-    assert!(w.forge.comment_bodies(33).last().unwrap().contains("Handing this issue to a human"));
+    assert!(!w.forge.labels(33).contains(&"needs-human".to_string()));
+    assert!(w.forge.comment_bodies(33).iter().any(|c| c.contains("**Budget used up** (2 sessions")));
     assert!(!w.forge.comment_bodies(33).iter().any(|c| c.contains("Attempt")), "not a failed attempt");
-    // a human re-queues it
-    w.forge.remove_label(33, "needs-human").unwrap();
-    w.forge.add_labels(33, &["agent-task"]).unwrap();
-    coder().cycle(&w.ctx).unwrap();
-    assert_eq!(w.llm.calls(), 4, "two fresh sessions after the re-queue");
+    let pr = the_pr(&w);
+    assert!(pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "{:?}", pr.body);
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "a.txt").is_some());
 }
 
 #[test]
@@ -384,7 +382,9 @@ fn costing(file: &'static str, cost: f64, done: bool) -> impl Fn(&crate::llm::Jo
 fn a_finished_session_over_budget_still_becomes_a_pr() {
     // TestConsole#26 (2026-11-25) finished, was then stopped by the token count and its
     // commit never left the worktree
-    let w = world(FakeForge::new("o/r").with_issue(task(20, "x", &[])), FakeLlm::new().then(costing("quick.txt", 55.0, true)).reply(REVIEW_OK, None));
+    let mut w = world(FakeForge::new("o/r").with_issue(task(20, "x", &[])), FakeLlm::new().then(costing("quick.txt", 55.0, true)).reply(REVIEW_OK, None));
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 1;
     assert!(coder().cycle(&w.ctx).unwrap());
     let pr = the_pr(&w);
     assert!(fake::pushed_file(&w.origin, &pr.head.name, "quick.txt").is_some());
@@ -396,7 +396,9 @@ fn a_finished_session_over_budget_still_becomes_a_pr() {
 fn cached_context_does_not_exhaust_the_budget() {
     // two sessions of 60 M cache-read tokens each: 120 M tokens, but 24 USD of a 40 USD budget
     let llm = FakeLlm::new().then(costing("part1.txt", 12.0, false)).then(costing("part2.txt", 12.0, true)).reply(REVIEW_OK, None);
-    let w = world(FakeForge::new("o/r").with_issue(task(21, "x", &[])), llm);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(21, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 1;
     assert!(coder().cycle(&w.ctx).unwrap());
     let pr = the_pr(&w);
     assert!(fake::pushed_file(&w.origin, &pr.head.name, "part1.txt").is_some());
@@ -404,17 +406,40 @@ fn cached_context_does_not_exhaust_the_budget() {
 }
 
 #[test]
-fn an_unfinished_session_over_budget_pushes_its_work_and_hands_over() {
-    let w = world(FakeForge::new("o/r").with_issue(task(22, "x", &[])), FakeLlm::new().then(costing("wip.txt", 45.0, false)));
+fn a_used_up_budget_round_saves_the_work_and_the_next_round_goes_on() {
+    // Lunima#1639 (2026-11-16) stopped at its budget and waited two weeks for a human
+    let llm = FakeLlm::new().then(costing("wip.txt", 45.0, false)).then(costing("rest.txt", 10.0, true)).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(22, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 3;
     assert!(coder().cycle(&w.ctx).unwrap());
-    assert!(w.forge.s.lock().unwrap().prs.is_empty());
-    let last = w.forge.comment_bodies(22).last().unwrap().clone();
-    assert!(last.contains("**Budget reached**") && last.contains("$45.00 of its $40.00 budget"), "{last}");
-    let branch = Store::new(&w.ctx.paths.sessions()).load("o/r", 22).unwrap().branch_name;
-    assert!(last.contains(&format!("Work in progress is on branch `{branch}`")), "{last}");
-    assert!(fake::pushed_file(&w.origin, &branch, "wip.txt").is_some(), "the work survives on origin");
-    assert!(w.forge.labels(22).contains(&"needs-human".to_string()));
-    assert_eq!(w.llm.calls(), 1);
+    let comments = w.forge.comment_bodies(22);
+    let round = comments.iter().find(|c| c.contains("**Budget round 1 of 3 used**")).expect("a checkpoint comment");
+    let pr = the_pr(&w);
+    assert!(round.contains(&format!("Work in progress is on branch `{}`", pr.head.name)), "{round}");
+    assert!(w.llm.prompt(1).contains("Budget checkpoint: round 1 of 3 used"), "the next session checks the remaining scope first");
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "wip.txt").is_some());
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "rest.txt").is_some());
+    assert!(!w.forge.labels(22).contains(&"needs-human".to_string()));
+    assert!(!pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "finished work is not marked unfinished");
+}
+
+#[test]
+fn the_last_budget_round_sends_the_unfinished_work_to_review() {
+    let llm = FakeLlm::new().then(costing("one.txt", 45.0, false)).then(costing("two.txt", 45.0, false)).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(24, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 2;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let comments = w.forge.comment_bodies(24);
+    assert!(comments.iter().any(|c| c.contains("**Budget round 1 of 2 used**") && c.contains("This is the last round.")));
+    assert!(comments.iter().any(|c| c.contains("**Budget used up** ($90.00 in 2 budget round(s) of $40.00")), "{comments:?}");
+    assert!(w.llm.prompt(1).contains("This is the last round."));
+    let pr = the_pr(&w);
+    assert!(pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "{:?}", pr.body);
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "two.txt").is_some());
+    assert!(!w.forge.labels(24).contains(&"needs-human".to_string()));
+    assert_eq!(w.llm.calls(), 3, "two coder sessions and the review");
 }
 
 #[test]

@@ -68,7 +68,12 @@ Open issues labelled `{TASK_LABEL}`:
    issue labelled `{BLOCKED_LABEL}` describing the conflict, and skip the remaining duties.
 3. **Backlog health.** Review open `{TASK_LABEL}` issues: split anything oversized (> ~1 day of
    work) into small self-contained issues with clear acceptance criteria; close duplicates
-   (comment + close); label genuinely hard ones `complex`. Every issue must be headless-verifiable;
+   (comment + close); label genuinely hard ones `complex`. Issues labelled `{BLOCKED_LABEL}` only because the
+   worker ran out of budget or sessions ("Budget reached", "Token budget exceeded", "Budget used
+   up", "Claude sessions did not finish") are **not** waiting for a human: look at the pushed
+   branch, then either re-queue the issue (remove `{BLOCKED_LABEL}`, add `{TASK_LABEL}`; the worker
+   continues that branch with a fresh budget) or split the remaining scope into smaller
+   `{TASK_LABEL}` issues. Never leave such an issue idle. Every issue must be headless-verifiable;
    user-visible work additionally needs an outcome-based customer goal and acceptance through
    the independent customer role. Headless tests and worker screenshots cannot prove discoverability.
    Also clean up **stale claims**: issues labelled `agent-running` whose last activity is older
