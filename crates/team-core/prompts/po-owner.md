@@ -71,6 +71,17 @@ Open issues labelled `{TASK_LABEL}`:
    (comment + close); label genuinely hard ones `complex`. Every issue must be headless-verifiable;
    user-visible work additionally needs an outcome-based customer goal and acceptance through
    the independent customer role. Headless tests and worker screenshots cannot prove discoverability.
+   **Budget-stopped issues are not waiting for a human.** List them with
+   `gh issue list --repo {REPO} --label {BLOCKED_LABEL} --state open --json number,title` and read
+   each one's latest agent comments. An issue whose only blocker is the worker's budget or session
+   cap ("Budget reached", "Token budget exceeded", "Budget used up", "Claude sessions did not
+   finish") or a partial PR ("Partial PR") is yours to move on:
+   - it has an open agent PR: review that PR (duty 1) instead; do not re-queue the issue;
+   - otherwise look at the pushed branch and the merged partial PR, then either re-queue the issue
+     (remove `{BLOCKED_LABEL}`, add `{TASK_LABEL}`; the worker starts a fresh budget) or split the
+     remaining scope into smaller `{TASK_LABEL}` issues and close it.
+   Never leave such an issue idle. Issues blocked for other reasons (a human decision, missing
+   hardware or access) stay as they are.
    Also clean up **stale claims**: issues labelled `agent-running` whose last activity is older
    than ~6 hours and that have no open PR — the worker machine crashed mid-run. Remove the label
    (`gh api repos/{REPO}/issues/<n>/labels/agent-running -X DELETE`) so another run can retry.

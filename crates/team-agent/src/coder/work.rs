@@ -64,10 +64,6 @@ impl IssueRun<'_> {
                 Flow::Continue => {}
                 Flow::Stop => return Ok(()),
                 Flow::Fail(e) => return self.fail(&issue, &mut state, &e),
-                Flow::Human(reason) => {
-                    self.hand_over(&issue, &mut state, &reason);
-                    return Ok(());
-                }
             }
         }
         match finish::finish(ctx, setup, self.store, &issue, &mut state, &worktree, &base) {
@@ -139,7 +135,13 @@ impl IssueRun<'_> {
                 return Ok(self.stopped(n, state, worktree, base, &reason));
             }
             if state.session_count >= b.max_sessions {
-                return Ok(Flow::Human(format!("{} Claude sessions did not finish this issue", state.session_count)));
+                return Ok(self.out_of_budget(n, state, worktree, base, &format!("{} sessions", state.session_count)));
+            }
+            let rounds = b.max_budget_rounds.max(1);
+            if state.total_cost_usd > max_cost * f64::from(rounds) {
+                // a resume after a crash or a failed PR step must not start one more session
+                let why = format!("${:.2} in {rounds} budget round(s) of ${max_cost:.2}", state.total_cost_usd);
+                return Ok(self.out_of_budget(n, state, worktree, base, &why));
             }
             let labels = crate::forge::label_names(&current.labels);
             let choice = match team_core::provider::choose(&ctx.cfg, &setup.repo, &labels) {
@@ -199,9 +201,13 @@ impl IssueRun<'_> {
                 self.store.save(state);
                 return Ok(Flow::Continue);
             }
-            if state.total_cost_usd > max_cost {
-                self.budget_stop(n, state, max_cost, worktree, base);
-                return Ok(Flow::Stop);
+            if state.total_cost_usd > max_cost * f64::from(state.budget_rounds + 1) {
+                if state.budget_rounds + 1 < rounds {
+                    self.budget_checkpoint(n, state, max_cost, rounds, worktree, base);
+                    continue;
+                }
+                let why = format!("${:.2} in {rounds} budget round(s) of ${max_cost:.2}", state.total_cost_usd);
+                return Ok(self.out_of_budget(n, state, worktree, base, &why));
             }
             self.continuation(n, state, worktree);
         }
@@ -220,23 +226,59 @@ impl IssueRun<'_> {
         let _ = self.setup.forge.comment(n, &body);
     }
 
-    /// Unfinished and over budget: the work so far goes to origin first, then a human decides.
-    fn budget_stop(&self, n: u64, state: &mut SessionState, limit: f64, worktree: &std::path::Path, base: &str) {
-        let wip = self.push_wip(n, state, worktree, base, "budget reached");
-        let l = &self.ctx.cfg.labels;
+    /// A budget round is used up unfinished: the work so far goes to origin, the next session
+    /// first checks what is left and either finishes or narrows the scope (Max, 2026-12-04: the
+    /// agent keeps working on large issues instead of waiting for a human who is not there).
+    fn budget_checkpoint(&self, n: u64, state: &mut SessionState, per_round: f64, rounds: u32, worktree: &std::path::Path, base: &str) {
+        state.budget_rounds += 1;
+        let done = state.budget_rounds;
+        let wip = self.push_wip(n, state, worktree, base, &format!("budget round {done}"));
+        let left = rounds - done;
+        let last = if left == 1 { " This is the last round." } else { "" };
         let body = format!(
-            "⚠️ **Budget reached**\n\nThis issue has used ${:.2} of its ${limit:.2} budget ({} sessions, {} tokens, mostly cached context) without finishing.{wip}\n\nRe-add the `{}` label (and remove `{}`) to continue with a fresh budget, or raise `budgets.max_cost_usd_*`.",
-            state.total_cost_usd,
-            state.session_count,
-            thousands(state.total_tokens),
-            l.task,
-            l.needs_human
+            "💾 **Budget round {done} of {rounds} used** (${:.2}, ${per_round:.2} per round, {} sessions) without finishing.{wip}\n\nThe agent goes on: the next session first checks the branch against this issue and either finishes it or completes a self-contained, tested part and lists the rest as follow-ups.{last}",
+            state.total_cost_usd, state.session_count
         );
         let _ = self.setup.forge.comment(n, &body);
-        state.note(&format!("Stopped: budget reached (${:.2} of ${limit:.2})", state.total_cost_usd));
-        state.handed_to_human = true;
+        state.note(&format!(
+            "Budget checkpoint: round {done} of {rounds} used (${:.2}). Before coding on, compare the branch (git log, git diff against the base) with the issue and decide the remaining scope. If it will not fit in the remaining {left} round(s), first finish a self-contained, tested part and list the rest under 'Follow-ups' in your final summary.{last}",
+            state.total_cost_usd
+        ));
         self.store.save(state);
-        pickup::release(self.ctx, self.setup.forge.as_ref(), n, Release::Human);
+    }
+
+    /// Every budget round (or the session cap) is used up unfinished: the work so far goes to
+    /// review as a PR, marked unfinished, so the reviewer and the product owner can finish it
+    /// or split the rest into new issues. With nothing written at all the issue goes back to the
+    /// product owner (needs-human, which its budget rule picks up).
+    fn out_of_budget(&self, n: u64, state: &mut SessionState, worktree: &std::path::Path, base: &str, why: &str) -> Flow {
+        let dirty = run_git(Some(worktree), &["status", "--porcelain"], false).map(|s| !s.trim().is_empty()).unwrap_or(true);
+        if !dirty && finish::commits_ahead(worktree, base).is_ok_and(|ahead| ahead == 0) {
+            // finish() would close an untouched issue as "already resolved"
+            let _ = self.setup.forge.comment(n, &format!(
+                "⏳ **Budget used up** ({why}) without any change on the branch. The issue needs a different approach or a smaller scope: the product owner re-scopes or splits it."
+            ));
+            state.note(&format!("Budget used up ({why}) without changes: back to the product owner"));
+            state.handed_to_human = true;
+            self.store.save(state);
+            pickup::release(self.ctx, self.setup.forge.as_ref(), n, Release::Human);
+            return Flow::Stop;
+        }
+        let wip = self.push_wip(n, state, worktree, base, "budget used up");
+        let body = format!(
+            "⏳ **Budget used up** ({why}, {} tokens, mostly cached context) without finishing.{wip}\n\nThe work so far goes to review as a PR marked unfinished; the remaining scope should become follow-up issues.",
+            thousands(state.total_tokens)
+        );
+        let _ = self.setup.forge.comment(n, &body);
+        state.note(&format!("Budget used up ({why}): the unfinished work goes to review"));
+        // kept by pr_summary whether or not the last session wrote a summary block
+        state.last_output = format!(
+            "=== PR SUMMARY ===\n{} the budget is used up ({why}). This PR holds the work so far; the remaining scope belongs in follow-up issues.\n\n{}\n=== END ===",
+            finish::UNFINISHED,
+            crate::pr_text::pr_summary(&state.last_output)
+        );
+        self.store.save(state);
+        Flow::Continue
     }
 
     /// A human took the issue over: keep what the agent did, step aside. A closed issue
@@ -338,6 +380,4 @@ pub enum Flow {
     Continue,
     Stop,
     Fail(String),
-    /// stop and hand to a human (not counted as a failed attempt)
-    Human(String),
 }

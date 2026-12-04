@@ -22,6 +22,8 @@ pub struct SessionState {
     pub attempts: u32,
     pub total_tokens: u64,
     pub total_cost_usd: f64,
+    /// budget rounds used up unfinished (`budgets.max_budget_rounds`)
+    pub budget_rounds: u32,
     pub completed: bool,
     pub pr_url: Option<String>,
     pub last_output: String,
@@ -51,6 +53,7 @@ impl Default for SessionState {
             attempts: 0,
             total_tokens: 0,
             total_cost_usd: 0.0,
+            budget_rounds: 0,
             completed: false,
             pr_url: None,
             last_output: String::new(),
@@ -95,6 +98,7 @@ impl SessionState {
         self.total_turns_used = 0;
         self.total_tokens = 0;
         self.total_cost_usd = 0.0;
+        self.budget_rounds = 0;
         self.tool_runs.clear();
         self.attempts = 0;
         self.in_review = false;

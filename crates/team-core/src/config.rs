@@ -231,6 +231,10 @@ pub struct Budgets {
     /// estimate) before the coder starts no further session
     pub max_cost_usd_regular: f64,
     pub max_cost_usd_complex: f64,
+    /// budget rounds per issue, each worth one `max_cost_usd_*`: when a round is used up
+    /// unfinished, the coder saves the work, checks what is left and starts the next round;
+    /// after the last one the work so far goes to review as a PR (never to a human)
+    pub max_budget_rounds: u32,
     /// no longer a stop criterion: 98–99 % of a long session's tokens are cheap cache reads,
     /// so a raw token count stopped nearly every run. Kept so existing team.toml files load.
     pub max_tokens_regular: u64,
@@ -254,10 +258,11 @@ impl Default for Budgets {
             reviewer_max_turns: 80,
             pr_feedback_max_rounds: 3,
             pr_feedback_max_turns: 120,
-            max_sessions: 20,
+            max_sessions: 60,
             inactivity_minutes: 30,
-            max_cost_usd_regular: 40.0,
-            max_cost_usd_complex: 100.0,
+            max_cost_usd_regular: 150.0,
+            max_cost_usd_complex: 400.0,
+            max_budget_rounds: 3,
             max_tokens_regular: 20_000_000,
             max_tokens_complex: 50_000_000,
             max_attempts: 3,

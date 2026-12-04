@@ -274,6 +274,7 @@ pub fn validate(cfg: &TeamConfig, repo: &str, p: &ProjectProfile) -> Result<(), 
     if budgets.timeout_minutes_regular == 0
         || budgets.timeout_minutes_complex == 0
         || budgets.max_sessions == 0
+        || budgets.max_budget_rounds == 0
         || budgets.max_attempts == 0
         || budgets.inactivity_minutes == 0
     {
