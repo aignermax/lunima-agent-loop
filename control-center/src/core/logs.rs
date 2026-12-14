@@ -113,9 +113,16 @@ pub struct PassCache {
 }
 
 impl PassCache {
-    /// The newest `limit` product-owner passes.
-    pub fn passes(&mut self, files: &[LogFile], limit: usize) -> Vec<PassEntry> {
-        files.iter().filter(|f| f.role() == Some(PO_ROLE)).take(limit).map(|f| PassEntry { file: f.clone(), pass: self.get(f) }).collect()
+    /// The newest `limit` product-owner passes, and beyond that every pass started since
+    /// `since` (the overview's timeline needs whole days, however often the PO runs).
+    pub fn passes(&mut self, files: &[LogFile], limit: usize, since: DateTime<Local>) -> Vec<PassEntry> {
+        files
+            .iter()
+            .filter(|f| f.role() == Some(PO_ROLE))
+            .enumerate()
+            .take_while(|(i, f)| *i < limit || f.started.is_some_and(|t| t >= since))
+            .map(|(_, f)| PassEntry { file: f.clone(), pass: self.get(f) })
+            .collect()
     }
 
     fn get(&mut self, file: &LogFile) -> Pass {
@@ -162,8 +169,11 @@ mod tests {
         assert!(files[2].started.is_some());
         assert_eq!(newest_of(&files, PO_ROLE).unwrap().name, "2026-10-02_100000_po_o_r.jsonl");
         let mut cache = PassCache::default();
-        let passes = cache.passes(&files, 10);
+        let passes = cache.passes(&files, 10, Local::now());
         assert_eq!(passes.len(), 2);
+        let old = Local.with_ymd_and_hms(2026, 9, 1, 0, 0, 0).unwrap();
+        assert_eq!(cache.passes(&files, 1, old).len(), 2, "passes since `since` count beyond the limit");
+        assert_eq!(cache.passes(&files, 1, Local::now()).len(), 1);
         assert_eq!(passes[0].outcome(true), Outcome::Running);
         assert_eq!(passes[0].outcome(false), Outcome::Aborted);
         assert_eq!(passes[1].pass.summary.as_deref(), Some("ok"));

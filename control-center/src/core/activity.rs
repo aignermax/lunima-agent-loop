@@ -110,6 +110,40 @@ fn number_after(cmd: &str, verb: &str) -> Option<String> {
     Regex::new(&pattern).ok()?.captures(cmd).map(|c| format!("#{}", &c[1]))
 }
 
+/// The repo one gh command names: `--repo o/r`, `-R o/r` or a REST path `repos/o/r/issues/N`.
+fn repo_of(segment: &str) -> Option<String> {
+    static FLAG: OnceLock<Regex> = OnceLock::new();
+    static REST: OnceLock<Regex> = OnceLock::new();
+    re(&FLAG, r#"(?:^|\s)(?:--repo|-R)(?:\s+|=)["']?([\w.-]+/[\w.-]+)"#)
+        .captures(segment)
+        .or_else(|| re(&REST, r"(?:^|[\s/])repos/([\w.-]+/[\w.-]+)/(?:issues|pulls)/\d+").captures(segment))
+        .map(|c| c[1].to_string())
+}
+
+/// The one command of a shell line (split at `;`, `&`, `|`, newlines) that `classify` recognises.
+fn recognised_segment(cmd: &str) -> &str {
+    cmd.split([';', '&', '|', '\n']).find(|part| classify(part).is_some()).unwrap_or(cmd)
+}
+
+/// The GitHub page of `#N` in `repo`. `/issues/N` also opens pull requests (GitHub redirects).
+pub fn github_url(repo: &str, number: u64, kind: ActionKind) -> String {
+    let path = if matches!(kind, ActionKind::PrMerged | ActionKind::PrRetargeted | ActionKind::PrCreated) { "pull" } else { "issues" };
+    format!("https://github.com/{repo}/{path}/{number}")
+}
+
+impl Action {
+    /// The number this action is about, when its text starts with `#N`.
+    pub fn number(&self) -> Option<u64> {
+        let digits: String = self.text.strip_prefix('#')?.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    }
+
+    /// Its link: the one seen in the log, else built from the number and `default_repo`.
+    pub fn link(&self, default_repo: &str) -> Option<String> {
+        self.url.clone().or_else(|| (!default_repo.is_empty()).then(|| self.number().map(|n| github_url(default_repo, n, self.kind))).flatten())
+    }
+}
+
 fn label_call(cmd: &str) -> Option<(String, String)> {
     static R: OnceLock<Regex> = OnceLock::new();
     static L: OnceLock<Regex> = OnceLock::new();
@@ -193,7 +227,13 @@ fn collect_tool_uses(event: &Value, pass: &mut Pass, pending: &mut HashMap<Strin
         if let Some(id) = item.get("id").and_then(Value::as_str) {
             pending.insert(id.to_string(), (pass.actions.len(), api_issue_repo(cmd)));
         }
-        pass.actions.push(Action { kind, text, url: None, failed: false });
+        // `gh pr merge 12 --repo o/r` prints nothing: the link comes from the command itself,
+        // and only from that command, not from a neighbour on the same line
+        let url = repo_of(recognised_segment(cmd)).and_then(|repo| {
+            let action = Action { kind, text: text.clone(), url: None, failed: false };
+            action.number().map(|n| github_url(&repo, n, kind))
+        });
+        pass.actions.push(Action { kind, text, url, failed: false });
     }
 }
 
@@ -210,11 +250,16 @@ fn apply_tool_results(event: &Value, pass: &mut Pass, pending: &HashMap<String, 
         let text = tool_result_text(item.get("content").unwrap_or(&Value::Null));
         let action = &mut pass.actions[*idx];
         action.failed = failed;
-        action.url = url_in(&text).or_else(|| {
+        let seen = url_in(&text).or_else(|| {
             // REST create returns just the number (e.g. with -q '.number')
             let number = text.split_whitespace().next()?.parse::<u64>().ok()?;
             api_repo.as_ref().map(|r| format!("https://github.com/{r}/issues/{number}"))
         });
+        // on a line with several commands the output may name another issue: a link built
+        // from the command itself wins
+        if action.url.is_none() {
+            action.url = seen;
+        }
     }
 }
 

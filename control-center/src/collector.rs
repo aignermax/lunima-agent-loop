@@ -197,7 +197,7 @@ impl Worker {
         let config = if missing { Err("team.toml fehlt".to_string()) } else { TeamConfig::load(&self.paths.config()) };
         let expiry = config.as_ref().map(|c| c.discovery.expiry_days).unwrap_or(8);
         let files = logs::list(&self.paths.logs());
-        let passes = self.cache.passes(&files, PASSES_SHOWN);
+        let passes = self.cache.passes(&files, PASSES_SHOWN, now - chrono::Duration::days(8));
         let fresh = (
             agent_files::read_heartbeats(&state),
             agent_files::read_pauses(&state, now),
@@ -270,7 +270,7 @@ impl SlowWorker {
         let default = team_core::config::TeamConfig::default();
         let setup = crate::core::setup::evaluate_team(&probes::System, !snap.config_missing, snap.cfg().unwrap_or(&default));
         let repo = snap.github_repo();
-        let gh = if repo.is_empty() { Err("kein Repository konfiguriert".into()) } else { github::fetch(&repo) };
+        let gh = if repo.is_empty() { Err("kein Repository konfiguriert".into()) } else { github::fetch(&repo, &snap.cfg().unwrap_or(&default).labels.needs_human) };
         let (mut tomls, mut toml_at) = (snap.agent_tomls.clone(), snap.agent_toml_at.clone());
         if let Some(cfg) = snap.cfg() {
             // one gh call per repo, at most every TOML_REFRESH — actions trigger slow refreshes

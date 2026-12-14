@@ -17,6 +17,48 @@ fn parse(text: &str) -> Vec<Span> {
     parse_inline(&normalized, false)
 }
 
+/// Like `parse`, and a bare `#123` in prose links to that issue or PR of `repo`
+/// (GitHub redirects `/issues/N` to a pull request).
+fn parse_in(text: &str, repo: Option<&str>) -> Vec<Span> {
+    let spans = parse(text);
+    let Some(repo) = repo.filter(|r| r.contains('/')) else { return spans };
+    spans.into_iter().flat_map(|span| link_numbers(span, repo)).collect()
+}
+
+fn link_numbers(span: Span, repo: &str) -> Vec<Span> {
+    static NUMBER: OnceLock<Regex> = OnceLock::new();
+    if span.url.is_some() || span.code {
+        return vec![span];
+    }
+    let number = NUMBER.get_or_init(|| Regex::new(r"#(\d{1,7})\b").expect("number regex"));
+    let mut out = Vec::new();
+    let mut end = 0;
+    for m in number.find_iter(&span.text) {
+        // "a#1", "x/#1" or "&#1" are not references
+        let before = span.text[..m.start()].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '/' | '&' | '#' | '_')) {
+            continue;
+        }
+        if m.start() > end {
+            out.push(plain(&span.text[end..m.start()], span.strong));
+        }
+        out.push(Span {
+            text: m.as_str().into(),
+            url: Some(format!("https://github.com/{repo}/issues/{}", &m.as_str()[1..])),
+            strong: span.strong,
+            code: false,
+        });
+        end = m.end();
+    }
+    if end == 0 {
+        return vec![span];
+    }
+    if end < span.text.len() {
+        out.push(plain(&span.text[end..], span.strong));
+    }
+    out
+}
+
 fn tokens() -> &'static Regex {
     static TOKENS: OnceLock<Regex> = OnceLock::new();
     TOKENS.get_or_init(|| Regex::new(r#"(?s:```[^\r\n`]*\r?\n(?P<fence>.*?)```)|(?P<code>`[^`\r\n]+`)|\[(?P<label>[^\]\r\n]+)\]\((?P<target>(?i:https?://)[^\s<>]+)\)|(?P<url>(?i:https?://)[^\s<>"`]+)|(?P<strong>\*\*[^*\r\n]+\*\*)"#).expect("chat format regex"))
@@ -213,7 +255,12 @@ fn link_rects(galley: &egui::Galley, chars: Range<usize>) -> Vec<Rect> {
 
 /// Returns a clicked HTTP(S) URL; the caller opens it through the existing OS helper.
 pub fn show(ui: &mut Ui, text: &str) -> Option<String> {
-    let spans = parse(text);
+    show_in_repo(ui, text, None)
+}
+
+/// `show`, plus bare `#123` references linked into `repo` (`owner/name`).
+pub fn show_in_repo(ui: &mut Ui, text: &str, repo: Option<&str>) -> Option<String> {
+    let spans = parse_in(text, repo);
     let (job, links) = layout(
         &spans,
         egui::TextStyle::Body.resolve(ui.style()),
@@ -245,6 +292,15 @@ pub fn show(ui: &mut Ui, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_numbers_link_into_the_repo_but_not_inside_links_code_or_words() {
+        let spans = parse_in("Gemergt: #1799, #1800. `#5` a#6 [Bericht auf #882](https://example.test/x#7) &#8;", Some("o/r"));
+        let links: Vec<_> = spans.iter().filter_map(|s| s.url.as_deref()).collect();
+        assert_eq!(links, ["https://github.com/o/r/issues/1799", "https://github.com/o/r/issues/1800", "https://example.test/x#7"]);
+        assert_eq!(spans.iter().map(|s| s.text.as_str()).collect::<String>(), "Gemergt: #1799, #1800. #5 a#6 Bericht auf #882 &#8;");
+        assert!(parse_in("#1", None).iter().all(|s| s.url.is_none()));
+    }
 
     #[test]
     fn urls_and_named_links_are_clickable_without_swallowing_prose() {
