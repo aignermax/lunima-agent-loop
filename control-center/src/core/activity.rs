@@ -110,10 +110,19 @@ fn number_after(cmd: &str, verb: &str) -> Option<String> {
     Regex::new(&pattern).ok()?.captures(cmd).map(|c| format!("#{}", &c[1]))
 }
 
-/// `--repo owner/name` or `-R owner/name` of a gh command.
-fn repo_flag(cmd: &str) -> Option<String> {
-    static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r#"(?:--repo|-R)[\s=]+["']?([\w.-]+/[\w.-]+)"#).captures(cmd).map(|c| c[1].to_string())
+/// The repo one gh command names: `--repo o/r`, `-R o/r` or a REST path `repos/o/r/issues/N`.
+fn repo_of(segment: &str) -> Option<String> {
+    static FLAG: OnceLock<Regex> = OnceLock::new();
+    static REST: OnceLock<Regex> = OnceLock::new();
+    re(&FLAG, r#"(?:^|\s)(?:--repo|-R)(?:\s+|=)["']?([\w.-]+/[\w.-]+)"#)
+        .captures(segment)
+        .or_else(|| re(&REST, r"(?:^|[\s/])repos/([\w.-]+/[\w.-]+)/(?:issues|pulls)/\d+").captures(segment))
+        .map(|c| c[1].to_string())
+}
+
+/// The one command of a shell line (split at `;`, `&`, `|`, newlines) that `classify` recognises.
+fn recognised_segment(cmd: &str) -> &str {
+    cmd.split([';', '&', '|', '\n']).find(|part| classify(part).is_some()).unwrap_or(cmd)
 }
 
 /// The GitHub page of `#N` in `repo`. `/issues/N` also opens pull requests (GitHub redirects).
@@ -218,8 +227,9 @@ fn collect_tool_uses(event: &Value, pass: &mut Pass, pending: &mut HashMap<Strin
         if let Some(id) = item.get("id").and_then(Value::as_str) {
             pending.insert(id.to_string(), (pass.actions.len(), api_issue_repo(cmd)));
         }
-        // `gh pr merge 12 --repo o/r` prints nothing: the link comes from the command itself
-        let url = repo_flag(cmd).and_then(|repo| {
+        // `gh pr merge 12 --repo o/r` prints nothing: the link comes from the command itself,
+        // and only from that command, not from a neighbour on the same line
+        let url = repo_of(recognised_segment(cmd)).and_then(|repo| {
             let action = Action { kind, text: text.clone(), url: None, failed: false };
             action.number().map(|n| github_url(&repo, n, kind))
         });
@@ -245,12 +255,10 @@ fn apply_tool_results(event: &Value, pass: &mut Pass, pending: &HashMap<String, 
             let number = text.split_whitespace().next()?.parse::<u64>().ok()?;
             api_repo.as_ref().map(|r| format!("https://github.com/{r}/issues/{number}"))
         });
-        // the output may hold a more precise link (a comment's anchor) or, on a line with
-        // several commands, one of another issue: keep the command's own link in that case
-        match (&action.url, seen) {
-            (None, seen) => action.url = seen,
-            (Some(own), Some(seen)) if seen.starts_with(own.as_str()) => action.url = Some(seen),
-            _ => {}
+        // on a line with several commands the output may name another issue: a link built
+        // from the command itself wins
+        if action.url.is_none() {
+            action.url = seen;
         }
     }
 }

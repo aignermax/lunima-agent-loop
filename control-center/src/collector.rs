@@ -197,7 +197,7 @@ impl Worker {
         let config = if missing { Err("team.toml fehlt".to_string()) } else { TeamConfig::load(&self.paths.config()) };
         let expiry = config.as_ref().map(|c| c.discovery.expiry_days).unwrap_or(8);
         let files = logs::list(&self.paths.logs());
-        let passes = self.cache.passes(&files, PASSES_SHOWN);
+        let passes = self.cache.passes(&files, PASSES_SHOWN, now - chrono::Duration::days(8));
         let fresh = (
             agent_files::read_heartbeats(&state),
             agent_files::read_pauses(&state, now),

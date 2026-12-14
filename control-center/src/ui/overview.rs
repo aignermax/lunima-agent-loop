@@ -8,7 +8,7 @@ use crate::app::Page;
 use crate::collector::{Action, Handle};
 use crate::core::digest::{self, Event, EventKind};
 use crate::core::health::{Check, Fix, Health, Level};
-use crate::core::logs::Outcome;
+use crate::core::logs::{Outcome, PO_ROLE};
 use crate::core::snapshot::{relative, Snapshot};
 use crate::sys::agent_service::Verb;
 use chrono::{DateTime, Duration, Local};
@@ -98,10 +98,25 @@ fn waiting(ui: &mut Ui, s: &Snapshot, health: &Health, handle: &Handle, target: 
         (Some(Ok(data)), Some(cfg)) => digest::waiting_on_github(data, &cfg.labels),
         _ => Vec::new(),
     };
+    // without GitHub data "nothing waits" would be a guess
+    let github_gap = match &s.github {
+        None => Some("GitHub wird noch geladen …".to_string()),
+        Some(Err(e)) => Some(format!("GitHub nicht erreichbar, Issues und PRs fehlen hier: {e}")),
+        Some(Ok(data)) => data.needs_human.as_ref().err().map(|e| format!("needs-human-Issues nicht geladen: {e}")),
+    };
     let unread = s.unread_questions();
     let problems: Vec<&Check> = health.checks.iter().filter(|c| needs_max(c)).collect();
     card(ui, Some("Braucht dich"), |ui| {
+        if let Some(gap) = &github_gap {
+            ui.horizontal(|ui| {
+                widgets::dot(ui, theme::WARN, 4.0);
+                ui.add(egui::Label::new(RichText::new(gap).color(MUTED).size(13.0)).truncate());
+            });
+        }
         if unread == 0 && problems.is_empty() && github.is_empty() {
+            if github_gap.is_some() {
+                return;
+            }
             ui.horizontal(|ui| {
                 widgets::dot(ui, theme::OK, 4.0);
                 ui.label(RichText::new("Nichts wartet auf dich.").color(theme::OK));
@@ -143,6 +158,14 @@ fn po_report(ui: &mut Ui, s: &Snapshot, repo: &str, now: DateTime<Local>, target
             }
             if matches!(entry.outcome(false), Outcome::Failed(_)) {
                 pill(ui, "mit Fehler beendet", theme::ERROR);
+            }
+            if s.passes.first().is_some_and(|newest| newest.file.path != entry.file.path) {
+                let working = s.agent_running && s.heartbeats.get(PO_ROLE).is_some_and(|h| h.state == "working");
+                if working {
+                    pill(ui, "neuer Lauf läuft gerade", theme::INFO);
+                } else {
+                    pill(ui, "neuerer Lauf ohne Bericht", theme::WARN);
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.link(RichText::new("Alle Läufe öffnen").color(theme::ACCENT)).clicked() {

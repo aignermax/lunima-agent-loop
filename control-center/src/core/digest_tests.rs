@@ -58,7 +58,7 @@ fn timeline_links_merges_to_their_pr_and_names_them_after_the_coder_issue() {
 fn waiting_lists_needs_human_issues_and_failed_agent_prs_oldest_first() {
     let data = GithubData {
         recent_issues: vec![],
-        needs_human: serde_json::from_value(serde_json::json!([issue(7, "Decide API", "2026-12-10T08:00:00Z", &["needs-human"])])).unwrap(),
+        needs_human: Ok(serde_json::from_value(serde_json::json!([issue(7, "Decide API", "2026-12-10T08:00:00Z", &["needs-human"])])).unwrap()),
         open_prs: serde_json::from_value(serde_json::json!([
             {"number": 30, "title": "QA red", "url": "u/30", "createdAt": "2026-12-01T08:00:00Z", "baseRefName": "dev", "labels": [{"name": "qa-failed"}]},
             {"number": 31, "title": "Fine", "url": "u/31", "createdAt": "2026-12-02T08:00:00Z", "baseRefName": "dev", "labels": [{"name": "agent-pr"}]},
@@ -79,4 +79,24 @@ fn a_broken_parsed_issue_title_is_replaced_by_the_github_title() {
     let events = events(&[pass(now, vec![created, act(ActionKind::IssueCreated, "\"", false)])], &[], Some(&data), "o/r", now - Duration::days(1));
     let titles: Vec<_> = events.iter().map(|e| e.title.as_str()).collect();
     assert_eq!(titles, ["CI: isolate apt"]);
+}
+
+#[test]
+fn same_numbers_in_different_repos_stay_apart() {
+    let now = Local::now();
+    let history = [
+        hist(1, "In a", Some("https://github.com/o/a/pull/20"), true, now - Duration::hours(2)),
+        hist(2, "In b", Some("https://github.com/o/b/pull/20"), true, now - Duration::hours(1)),
+    ];
+    let passes = [pass(now, vec![act(ActionKind::PrMerged, "#20", false)])];
+    let events = events(&passes, &history, None, "o/po", now - Duration::days(1));
+    let got: Vec<_> = events.iter().map(|e| (e.kind, e.title.as_str(), e.url.as_deref().unwrap_or(""))).collect();
+    assert_eq!(
+        got,
+        [
+            (EventKind::Merged, "", "https://github.com/o/po/pull/20"),
+            (EventKind::PrOpened, "In b", "https://github.com/o/b/pull/20"),
+            (EventKind::PrOpened, "In a", "https://github.com/o/a/pull/20"),
+        ]
+    );
 }

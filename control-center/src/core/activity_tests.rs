@@ -118,7 +118,7 @@ fn unfinished_log_is_not_finished() {
 #[test]
 fn merges_and_comments_link_to_their_pr_even_without_url_output() {
     let pass = parse_pass(&log(&[
-        tool_use("a", "gh pr merge 1801 --repo aignermax/Lunima --squash --admin; gh pr view 1802 --repo aignermax/Lunima"),
+        tool_use("a", "gh pr merge 18 --repo aignermax/Lunima --squash --admin; gh pr view 1802 --repo aignermax/Lunima"),
         tool_result("a", "see https://github.com/aignermax/Lunima/pull/1802 next", false),
         tool_use("b", "gh issue comment 882 -R aignermax/Lunima --body-file x.md"),
         tool_result("b", "https://github.com/aignermax/Lunima/issues/882#issuecomment-1\n", false),
@@ -126,9 +126,20 @@ fn merges_and_comments_link_to_their_pr_even_without_url_output() {
         tool_result("c", "", false),
     ]));
     let urls: Vec<_> = pass.actions.iter().map(|a| a.url.as_deref()).collect();
-    assert_eq!(urls, [Some("https://github.com/aignermax/Lunima/pull/1801"), Some("https://github.com/aignermax/Lunima/issues/882"), None]);
+    assert_eq!(urls, [Some("https://github.com/aignermax/Lunima/pull/18"), Some("https://github.com/aignermax/Lunima/issues/882"), None]);
     let merge = &pass.actions[2];
     assert_eq!(merge.number(), Some(1500));
     assert_eq!(merge.link("o/r").as_deref(), Some("https://github.com/o/r/pull/1500"));
     assert_eq!(merge.link(""), None);
+}
+
+#[test]
+fn the_repo_comes_from_the_recognised_command_only() {
+    let pass = parse_pass(&log(&[
+        tool_use("a", "gh pr merge 1500 --squash && gh issue comment 7 --repo other/x"),
+        tool_use("b", "cp -R dist/foo out; gh pr merge 9 --squash"),
+        tool_use("c", r#"gh api repos/o/labels-repo/issues/5/labels -X POST -f "labels[]=agent-task""#),
+    ]));
+    let urls: Vec<_> = pass.actions.iter().map(|a| a.url.as_deref()).collect();
+    assert_eq!(urls, [None, None, Some("https://github.com/o/labels-repo/issues/5")]);
 }

@@ -34,12 +34,18 @@ pub struct PullRequest {
     pub labels: Vec<Label>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct GithubData {
     pub recent_issues: Vec<Issue>,
     pub open_prs: Vec<PullRequest>,
-    /// open issues that carry the needs-human label (any age)
-    pub needs_human: Vec<Issue>,
+    /// open issues that carry the needs-human label (any age); Err when that query failed
+    pub needs_human: Result<Vec<Issue>, String>,
+}
+
+impl Default for GithubData {
+    fn default() -> Self {
+        Self { recent_issues: Vec::new(), open_prs: Vec::new(), needs_human: Ok(Vec::new()) }
+    }
 }
 
 impl Issue {
@@ -67,8 +73,9 @@ pub fn fetch(repo: &str, needs_human: &str) -> Result<GithubData, String> {
     let mut recent_issues: Vec<Issue> = serde_json::from_str(&issues).map_err(|e| format!("gh issue list: {e}"))?;
     recent_issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let open_prs = serde_json::from_str(&prs).map_err(|e| format!("gh pr list: {e}"))?;
-    let human = gh(&["issue", "list", "--repo", repo, "--state", "open", "--label", needs_human, "--limit", "30", "--json", "number,title,state,url,createdAt,labels"])?;
-    let needs_human = serde_json::from_str(&human).map_err(|e| format!("gh issue list --label: {e}"))?;
+    // optional: without it the other lists still show; the overview says the list is missing
+    let needs_human = gh(&["issue", "list", "--repo", repo, "--state", "open", "--label", needs_human, "--limit", "30", "--json", "number,title,state,url,createdAt,labels"])
+        .and_then(|json| serde_json::from_str(&json).map_err(|e| format!("gh issue list --label: {e}")));
     Ok(GithubData { recent_issues, open_prs, needs_human })
 }
 
