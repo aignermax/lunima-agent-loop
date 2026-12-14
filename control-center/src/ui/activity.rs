@@ -43,8 +43,9 @@ impl ActivityPage {
         }
         let po_working = s.agent_running && s.heartbeats.get(PO_ROLE).is_some_and(|h| h.state == "working");
         let newest = newest_of(&s.logs, PO_ROLE).map(|f| f.path.clone());
+        let repo = s.github_repo();
         for (i, entry) in entries.into_iter().enumerate() {
-            pass_card(ui, entry, i == 0, po_working && newest.as_ref() == Some(&entry.file.path));
+            pass_card(ui, entry, &repo, i == 0, po_working && newest.as_ref() == Some(&entry.file.path));
             ui.add_space(10.0);
         }
     }
@@ -72,7 +73,7 @@ fn counts(pass: &Pass) -> String {
     if text.is_empty() { "keine GitHub-Aktionen".into() } else { text.join(" · ") }
 }
 
-fn pass_card(ui: &mut Ui, entry: &PassEntry, open: bool, running: bool) {
+fn pass_card(ui: &mut Ui, entry: &PassEntry, repo: &str, open: bool, running: bool) {
     let pass = &entry.pass;
     let now = Local::now();
     let (label, color) = status(entry, running);
@@ -94,11 +95,11 @@ fn pass_card(ui: &mut Ui, entry: &PassEntry, open: bool, running: bool) {
             pass.cost_usd.filter(|c| *c > 0.0).map(|c| format!("${c:.2}")),
         ];
         ui.label(RichText::new(meta.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")).color(MUTED));
-        egui::CollapsingHeader::new("Details").id_salt(&entry.file.name).default_open(open).show(ui, |ui| details(ui, pass));
+        egui::CollapsingHeader::new("Details").id_salt(&entry.file.name).default_open(open).show(ui, |ui| details(ui, pass, repo));
     });
 }
 
-fn details(ui: &mut Ui, pass: &Pass) {
+fn details(ui: &mut Ui, pass: &Pass, repo: &str) {
     if pass.actions.is_empty() {
         muted(ui, "Keine Issues, Merges oder Labels in diesem Lauf.");
     }
@@ -106,8 +107,8 @@ fn details(ui: &mut Ui, pass: &Pass) {
         ui.horizontal(|ui| {
             let color = if a.failed { theme::ERROR } else { kind_color(a.kind) };
             pill(ui, a.kind.label(), color);
-            match &a.url {
-                Some(url) => link(ui, &a.text, url),
+            match a.link(repo) {
+                Some(url) => link(ui, &a.text, &url),
                 None => {
                     ui.label(&a.text);
                 }
@@ -125,7 +126,10 @@ fn details(ui: &mut Ui, pass: &Pass) {
         ui.label(RichText::new("Abschlussbericht").color(MUTED).size(12.0));
         egui::Frame::new().fill(theme::BG).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(summary).size(13.5)).wrap());
+            // the PO writes Markdown with links and bare #numbers: both clickable
+            if let Some(url) = super::message_text::show_in_repo(ui, summary, Some(repo)) {
+                sys::open(&url);
+            }
         });
     }
 }
