@@ -30,11 +30,16 @@ use work::IssueRun;
 
 pub type Search = Box<dyn Fn(&str) -> Result<Vec<String>, String> + Send>;
 
+const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
+const IDLE_WORKTREE: Duration = Duration::from_secs(7 * 24 * 3600);
+
 pub struct Coder {
     locks: Locks,
     rr: RoundRobin,
     last_discovery: Option<Instant>,
     search: Search,
+    /// repo → last sweep of its idle worktrees
+    last_sweep: std::collections::HashMap<String, Instant>,
 }
 
 impl Default for Coder {
@@ -45,7 +50,26 @@ impl Default for Coder {
 
 impl Coder {
     pub fn new(search: Search) -> Self {
-        Self { locks: Locks::default(), rr: RoundRobin::default(), last_discovery: None, search }
+        Self { locks: Locks::default(), rr: RoundRobin::default(), last_discovery: None, search, last_sweep: Default::default() }
+    }
+
+    /// Once a day per repo: worktrees idle for a week go (see `RepoClone::idle_worktrees`);
+    /// open sessions keep theirs. Each holds a full checkout plus build output and index.
+    fn sweep_worktrees(&mut self, ctx: &Ctx, setup: &RepoSetup) {
+        if self.last_sweep.get(&setup.repo).is_some_and(|t| t.elapsed() < SWEEP_EVERY) {
+            return;
+        }
+        self.last_sweep.insert(setup.repo.clone(), Instant::now());
+        let open: Vec<String> = Store::new(&ctx.paths.sessions()).open_in(&setup.repo).into_iter().map(|s| s.branch_name).collect();
+        let root = ctx.paths.root.join("work").join("wt");
+        let idle_since = std::time::SystemTime::now() - IDLE_WORKTREE;
+        for (wt, branch) in setup.clone.idle_worktrees(&root, idle_since) {
+            if open.contains(&branch) {
+                continue;
+            }
+            crate::log::info(&format!("Worktree {} ({branch}) seit {} Tagen unbenutzt — entfernt, der Branch bleibt", wt.display(), IDLE_WORKTREE.as_secs() / 86400));
+            finish::remove_worktree(setup, &wt);
+        }
     }
 
     fn discover(&mut self, ctx: &Ctx) {
@@ -146,6 +170,7 @@ impl Role for Coder {
             }
             Err(e) => return Err(format!("{repo}: {e}").into()),
         };
+        self.sweep_worktrees(ctx, &setup);
         self.work_in(ctx, &setup)
     }
 }

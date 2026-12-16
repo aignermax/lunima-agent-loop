@@ -162,6 +162,33 @@ impl RepoClone {
     }
 
     /// Removes a worktree (Windows: clears read-only files git leaves under .git/objects).
+    /// Worktrees of this clone below `root` that nobody touched since `idle_since` (their
+    /// index: every git command in them updates it) and that hold no uncommitted change to a
+    /// tracked file, as (path, branch). The agent commits everything it keeps after each
+    /// session, so what is left in an idle worktree is debris of a crash or a closed PR; the
+    /// local branch survives the worktree, and `worktree` builds it again from there.
+    pub fn idle_worktrees(&self, root: &Path, idle_since: std::time::SystemTime) -> Vec<(PathBuf, String)> {
+        let Ok(list) = self.git(&["worktree", "list", "--porcelain"]) else { return Vec::new() };
+        let Ok(root) = std::fs::canonicalize(root) else { return Vec::new() };
+        let mut out = Vec::new();
+        for block in list.split("\n\n") {
+            let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(str::to_string);
+            let (Some(path), Some(branch)) = (field("worktree "), field("branch refs/heads/")) else { continue };
+            let path = PathBuf::from(path);
+            if !std::fs::canonicalize(&path).is_ok_and(|p| p.starts_with(&root)) {
+                continue;
+            }
+            if last_used(&path).is_some_and(|t| t > idle_since) {
+                continue;
+            }
+            let clean = run_git(Some(&path), &["status", "--porcelain", "--untracked-files=no"], false).is_ok_and(|s| s.trim().is_empty());
+            if clean {
+                out.push((path, branch));
+            }
+        }
+        out
+    }
+
     pub fn remove_worktree(&self, path: &Path) -> Result<(), String> {
         if !path.exists() {
             return Ok(());
@@ -173,6 +200,13 @@ impl RepoClone {
         }
         Ok(())
     }
+}
+
+/// When a worktree was last used: its index in the clone's `.git/worktrees/<name>/`, else the
+/// folder itself.
+fn last_used(wt: &Path) -> Option<std::time::SystemTime> {
+    let admin = std::fs::read_to_string(wt.join(".git")).ok().and_then(|t| t.strip_prefix("gitdir:").map(|p| PathBuf::from(p.trim())));
+    admin.and_then(|a| std::fs::metadata(a.join("index")).ok()).or_else(|| std::fs::metadata(wt).ok()).and_then(|m| m.modified().ok())
 }
 
 fn clear_readonly(dir: &Path) {

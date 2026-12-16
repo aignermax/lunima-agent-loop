@@ -272,6 +272,10 @@ impl ClaudeCli {
             stop,
         };
         let out = run_session(backend, &session);
+        // a CLI that failed before its first event leaves an empty log: nothing to read there
+        if std::fs::metadata(&log_file).is_ok_and(|m| m.len() == 0) {
+            let _ = std::fs::remove_file(&log_file);
+        }
         if backend == Backend::Claude {
             if let Some(state) = self.settings_file.parent() {
                 team_core::usage::observe(state, team_core::usage::CLAUDE, &log_file);
