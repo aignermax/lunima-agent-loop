@@ -1,23 +1,24 @@
-Reviewer found issues on your PR for issue #{issue_number}.
+The reviewer found problems in your PR for issue #{issue_number} (branch `{branch}`).
+Fix exactly these findings, nothing else.
 
-## Reviewer Verdict: BLOCKING
+## Reviewer verdict: BLOCKING
 {review_summary}
 
-## Reviewer Findings
+## Findings
 {findings_text}
 
-## Your Task
+## What your branch changes
+```
+{diff_stat}
+```
 
-Address every BLOCKING finding above. NIT findings are optional but
-appreciated. Use the same tools as before:
-- `{tools_python} {tools_dir}/semantic_search.py "..."` to locate code
-- `{tools_python} {tools_dir}/build_errors.py --suggest-fixes` for build issues
-- `{tools_python} {tools_dir}/smart_test.py` to run tests
+## How
+- The findings name file and line: open those places directly (`codegraph_node`, or a line
+  range of the file). Do not re-explore the repository and do not re-read its guide: it is
+  already in your context.
+- BLOCKING findings must be fixed; NIT findings only if trivial.
+- Build and run only the tests of the code you touched, with the guide's commands.
+- Commit to `{branch}`; the reviewer runs again automatically.
 
-After fixing, commit and push to the same branch (`{branch}`). The reviewer
-will re-run automatically.
-
-## Original Issue
-{issue_title}
-
+## Issue #{issue_number}: {issue_title}
 {issue_body}

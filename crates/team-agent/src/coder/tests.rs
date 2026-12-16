@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::fake::{self, FakeForge, FakeLlm};
-use crate::forge::Forge;
 use crate::llm::LlmError;
 use std::sync::Arc;
 use team_core::claude::Outcome;
@@ -20,9 +19,14 @@ struct World {
 }
 
 fn world(forge: FakeForge, llm: FakeLlm) -> World {
+    world_arc(Arc::new(forge), llm)
+}
+
+/// `world` with a forge the scripted sessions can also reach (a human acting meanwhile).
+fn world_arc(forge: Arc<FakeForge>, llm: FakeLlm) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let origin = fake::origin(tmp.path(), &[]);
-    let (forge, llm) = (Arc::new(forge), Arc::new(llm));
+    let llm = Arc::new(llm);
     let ctx = fake::ctx(tmp.path(), &origin, forge.clone(), llm.clone());
     World { _tmp: tmp, origin, forge, llm, ctx }
 }
@@ -73,6 +77,23 @@ fn implements_an_issue_as_a_reviewed_pr() {
 }
 
 #[test]
+fn project_budget_and_policy_reach_coder_and_reviewer_jobs() {
+    let mut w = world(FakeForge::new("o/r").with_issue(task(1, "Please add it", &["complex", "critical"])), FakeLlm::new().reply(SUMMARY, Some("feature.txt")).reply(REVIEW_OK, None));
+    let mut profile = team_core::project::ProjectProfile::from_legacy(&w.ctx.cfg, "o/r");
+    profile.budgets.max_turns_complex = Some(7);
+    profile.budgets.reviewer_max_turns = Some(9);
+    w.ctx.cfg.repos[0].profile = Some(profile);
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let jobs = w.llm.jobs.lock().unwrap();
+    assert_eq!(jobs[0].max_turns, 7);
+    assert_eq!(jobs[0].policy.role, team_core::project::SessionRole::Coder);
+    assert!(jobs[0].policy.labels.contains(&"complex".into()));
+    assert_eq!(jobs[1].max_turns, 9);
+    assert_eq!(jobs[1].policy.role, team_core::project::SessionRole::Reviewer);
+    assert!(jobs[1].policy.labels.contains(&"critical".into()));
+}
+
+#[test]
 fn nothing_to_change_closes_the_issue() {
     let w = world(FakeForge::new("o/r").with_issue(task(2, "", &[])), FakeLlm::new().reply("already there", None));
     assert!(coder().cycle(&w.ctx).unwrap());
@@ -112,14 +133,27 @@ fn failures_requeue_then_give_up() {
 #[test]
 fn usage_limit_keeps_the_claim_and_resumes_later() {
     let limit = chrono::Local::now() + chrono::Duration::hours(1);
-    let llm = FakeLlm::new().then(move |_| Err(LlmError::UsageLimit(limit))).reply(SUMMARY, Some("f.txt")).reply(REVIEW_OK, None);
+    let llm = FakeLlm::new().then(move |_| Err(LlmError::UsageLimit(team_core::config::Backend::Claude, limit))).reply(SUMMARY, Some("f.txt")).reply(REVIEW_OK, None);
     let w = world(FakeForge::new("o/r").with_issue(task(5, "x", &[])), llm);
     let mut c = coder();
-    assert!(matches!(c.cycle(&w.ctx), Err(crate::ctx::RoleError::UsageLimit(_))));
+    assert!(matches!(c.cycle(&w.ctx), Err(crate::ctx::RoleError::UsageLimit(_, _))));
     assert!(w.forge.labels(5).contains(&"agent-running".to_string()));
     assert!(c.cycle(&w.ctx).unwrap());
     assert!(w.forge.log().contains(&"close 5".to_string()));
     assert_eq!(w.forge.comment_bodies(5).iter().filter(|b| b.contains("is now working")).count(), 1);
+}
+
+#[test]
+fn unavailable_provider_waits_without_spending_an_attempt_or_handing_over() {
+    let llm = FakeLlm::new().then(|_| Err(LlmError::Unavailable("CLI fehlt".into())));
+    let w = world(FakeForge::new("o/r").with_issue(task(5, "x", &[])), llm);
+    let mut c = coder();
+    for _ in 0..4 { assert!(matches!(c.cycle(&w.ctx), Err(crate::ctx::RoleError::Unavailable(_)))); }
+    let state = Store::new(&w.ctx.paths.sessions()).load("o/r", 5).unwrap();
+    assert_eq!(state.attempts, 0);
+    assert_eq!(state.session_count, 0);
+    assert!(!state.handed_to_human);
+    assert!(!w.forge.labels(5).contains(&"needs-human".into()));
 }
 
 #[test]
@@ -194,7 +228,7 @@ fn qa_fix_escalates_after_too_many_failures() {
 
 #[test]
 fn second_machine_finds_nothing_to_claim() {
-    let w = world(FakeForge::new("o/r").with_issue(task(12, "x", &[])), FakeLlm::new().then(|_| Err(LlmError::UsageLimit(chrono::Local::now() + chrono::Duration::hours(1)))));
+    let w = world(FakeForge::new("o/r").with_issue(task(12, "x", &[])), FakeLlm::new().then(|_| Err(LlmError::UsageLimit(team_core::config::Backend::Claude, chrono::Local::now() + chrono::Duration::hours(1)))));
     let _ = coder().cycle(&w.ctx);
     let mut other = w.ctx.clone();
     other.machine = "OTHERBOX".into();
@@ -235,18 +269,18 @@ fn silent_foreign_claim_is_requeued_after_a_day() {
 }
 
 #[test]
-fn session_cap_hands_over_and_requeue_starts_fresh() {
-    let mut w = world(FakeForge::new("o/r").with_issue(task(33, "x", &[])), FakeLlm::new().then(max_turns("a.txt")));
+fn session_cap_sends_the_unfinished_work_to_review_instead_of_a_human() {
+    let llm = FakeLlm::new().then(max_turns("a.txt")).then(max_turns("a.txt")).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(33, "x", &[])), llm);
     w.ctx.cfg.budgets.max_sessions = 2;
     assert!(coder().cycle(&w.ctx).unwrap());
-    assert!(w.forge.labels(33).contains(&"needs-human".to_string()));
-    assert!(w.forge.comment_bodies(33).last().unwrap().contains("Handing this issue to a human"));
+    assert!(w.forge.comment_bodies(33).iter().any(|c| c.contains("**Budget used up** (2 sessions")));
+    assert!(w.forge.comment_bodies(33).iter().any(|c| c.contains("**Partial PR:**")), "the issue stays open for the rest");
+    assert!(!w.forge.log().contains(&"close 33".to_string()));
     assert!(!w.forge.comment_bodies(33).iter().any(|c| c.contains("Attempt")), "not a failed attempt");
-    // a human re-queues it
-    w.forge.remove_label(33, "needs-human").unwrap();
-    w.forge.add_labels(33, &["agent-task"]).unwrap();
-    coder().cycle(&w.ctx).unwrap();
-    assert_eq!(w.llm.calls(), 4, "two fresh sessions after the re-queue");
+    let pr = the_pr(&w);
+    assert!(pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "{:?}", pr.body);
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "a.txt").is_some());
 }
 
 #[test]
@@ -333,4 +367,215 @@ fn git_flow_dev_stays_the_target_after_a_release_merge() {
     on_origin(&w, "dev", "dev", "released.txt", Some("main"));
     assert!(coder().cycle(&w.ctx).unwrap());
     assert_eq!(the_pr(&w).base.name, "dev");
+}
+
+/// A session that writes `file`, reports `cost` (60 M cache-read tokens, as on TestConsole)
+/// and either finishes or runs out of turns.
+fn costing(file: &'static str, cost: f64, done: bool) -> impl Fn(&crate::llm::Job) -> Result<Outcome, LlmError> + Send + Sync {
+    move |job| {
+        std::fs::write(job.cwd.join(file), "work").unwrap();
+        let usage = team_core::claude::Usage { cache_read: 60_000_000, ..Default::default() };
+        Ok(Outcome { text: if done { SUMMARY } else { "not done" }.into(), reached_max_turns: !done, num_turns: if done { 40 } else { 150 }, cost_usd: cost, usage, ..Default::default() })
+    }
+}
+
+#[test]
+fn a_finished_session_over_budget_still_becomes_a_pr() {
+    // TestConsole#26 (2026-11-25) finished, was then stopped by the token count and its
+    // commit never left the worktree
+    let mut w = world(FakeForge::new("o/r").with_issue(task(20, "x", &[])), FakeLlm::new().then(costing("quick.txt", 55.0, true)).reply(REVIEW_OK, None));
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 1;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let pr = the_pr(&w);
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "quick.txt").is_some());
+    assert!(w.forge.log().contains(&"close 20".to_string()));
+    assert!(!w.forge.labels(20).contains(&"needs-human".to_string()));
+}
+
+#[test]
+fn cached_context_does_not_exhaust_the_budget() {
+    // two sessions of 60 M cache-read tokens each: 120 M tokens, but 24 USD of a 40 USD budget
+    let llm = FakeLlm::new().then(costing("part1.txt", 12.0, false)).then(costing("part2.txt", 12.0, true)).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(21, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 1;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let pr = the_pr(&w);
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "part1.txt").is_some());
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "part2.txt").is_some());
+}
+
+#[test]
+fn a_used_up_budget_round_saves_the_work_and_the_next_round_goes_on() {
+    // Lunima#1639 (2026-11-16) stopped at its budget and waited two weeks for a human
+    let llm = FakeLlm::new().then(costing("wip.txt", 45.0, false)).then(costing("rest.txt", 10.0, true)).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(22, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 3;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let comments = w.forge.comment_bodies(22);
+    let round = comments.iter().find(|c| c.contains("**Budget round 1 of 3 used**")).expect("a checkpoint comment");
+    let pr = the_pr(&w);
+    assert!(round.contains(&format!("Work in progress is on branch `{}`", pr.head.name)), "{round}");
+    assert!(w.llm.prompt(1).contains("Budget checkpoint: round 1 of 3 used"), "the next session checks the remaining scope first");
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "wip.txt").is_some());
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "rest.txt").is_some());
+    assert!(!w.forge.labels(22).contains(&"needs-human".to_string()));
+    assert!(!pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "finished work is not marked unfinished");
+}
+
+#[test]
+fn the_last_budget_round_sends_the_unfinished_work_to_review() {
+    let llm = FakeLlm::new().then(costing("one.txt", 45.0, false)).then(costing("two.txt", 45.0, false)).reply(REVIEW_OK, None);
+    let mut w = world(FakeForge::new("o/r").with_issue(task(24, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 2;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let comments = w.forge.comment_bodies(24);
+    assert!(comments.iter().any(|c| c.contains("**Budget round 1 of 2 used**") && c.contains("This is the last round.")));
+    assert!(comments.iter().any(|c| c.contains("**Budget used up** ($90.00 in 2 budget round(s) of $40.00")), "{comments:?}");
+    assert!(w.llm.prompt(1).contains("This is the last round."));
+    let pr = the_pr(&w);
+    assert!(pr.body.as_deref().unwrap_or_default().contains("**Unfinished:**"), "{:?}", pr.body);
+    assert!(fake::pushed_file(&w.origin, &pr.head.name, "two.txt").is_some());
+    assert!(w.llm.prompt(2).contains("**Unfinished:**"), "the reviewer judges the delivered part");
+    assert_eq!(w.llm.calls(), 3, "two coder sessions and the review");
+    // approved, but only part of the issue: it stays open for the product owner
+    assert!(!w.forge.log().contains(&"close 24".to_string()));
+    assert!(w.forge.comment_bodies(24).iter().any(|c| c.contains("**Partial PR:**")));
+    assert!(w.forge.labels(24).contains(&"needs-human".to_string()));
+}
+
+#[test]
+fn a_budget_used_up_without_any_change_goes_back_instead_of_closing_as_resolved() {
+    let llm = FakeLlm::new().then(|_| Ok(Outcome { text: "still reading".into(), reached_max_turns: true, num_turns: 150, cost_usd: 45.0, ..Default::default() }));
+    let mut w = world(FakeForge::new("o/r").with_issue(task(25, "x", &[])), llm);
+    w.ctx.cfg.budgets.max_cost_usd_regular = 40.0;
+    w.ctx.cfg.budgets.max_budget_rounds = 1;
+    assert!(coder().cycle(&w.ctx).unwrap());
+    assert!(!w.forge.log().contains(&"close 25".to_string()), "not 'already resolved'");
+    assert!(w.forge.s.lock().unwrap().prs.is_empty());
+    assert!(w.forge.comment_bodies(25).iter().any(|c| c.contains("without any change on the branch")));
+    assert!(w.forge.labels(25).contains(&"needs-human".to_string()));
+}
+
+#[test]
+fn a_stop_posted_late_in_a_session_is_caught_before_the_pr() {
+    // the session ends before the next background check: the check after it still sees it
+    let forge = Arc::new(FakeForge::new("o/r").with_issue(task(23, "x", &[])));
+    let human = forge.clone();
+    let llm = FakeLlm::new().then(move |job| {
+        std::fs::write(job.cwd.join("half.txt"), "half").unwrap();
+        human.add_comment(23, "/agent stop — Nik takes this one over");
+        Ok(Outcome { text: SUMMARY.into(), num_turns: 30, ..Default::default() })
+    });
+    let w = world_arc(forge, llm);
+    assert!(coder().cycle(&w.ctx).unwrap());
+    assert!(w.forge.s.lock().unwrap().prs.is_empty(), "no PR for an issue a human took over");
+    let last = w.forge.comment_bodies(23).last().unwrap().clone();
+    assert!(last.starts_with("🛑 The agent stopped working on this issue: `someone` asked the agent to stop."), "{last}");
+    let branch = Store::new(&w.ctx.paths.sessions()).load("o/r", 23).unwrap().branch_name;
+    assert!(fake::pushed_file(&w.origin, &branch, "half.txt").is_some());
+    let labels = w.forge.labels(23);
+    assert!(!labels.iter().any(|l| l == "agent-running" || l == "needs-human"), "{labels:?}");
+    assert!(!coder().cycle(&w.ctx).unwrap(), "a stopped issue is not picked up again");
+}
+
+#[test]
+fn a_human_pr_fixing_the_issue_keeps_the_agent_from_starting() {
+    let mut theirs = fake::pr(60, "Lab fixes batch 5", "fix/lab-batch-5", &[]);
+    theirs.body = Some("Fixes #24".into());
+    let w = world(FakeForge::new("o/r").with_issue(task(24, "x", &[])).with_pr(theirs), FakeLlm::new().reply(SUMMARY, Some("f.txt")));
+    assert!(coder().cycle(&w.ctx).unwrap());
+    assert_eq!(w.llm.calls(), 0, "no session for duplicate work");
+    let last = w.forge.comment_bodies(24).last().unwrap().clone();
+    assert!(last.contains("PR #60 already fixes this issue") && !last.contains("Work in progress"), "{last}");
+    assert!(!w.forge.labels(24).iter().any(|l| l == "agent-running" || l == "needs-human"));
+    let branches = team_core::git::run_git(None, &["--git-dir", &w.origin.display().to_string(), "branch", "--list", "agent/*"], false).unwrap();
+    assert!(branches.trim().is_empty(), "no empty agent branch on origin: {branches}");
+}
+
+#[test]
+fn a_session_ended_by_the_watch_is_a_stop_not_a_failed_attempt() {
+    let stopped = |_: &crate::llm::Job| Err(LlmError::Failed(format!("{}: the issue was assigned to `maddnik`", team_core::claude::STOPPED_TEXT)));
+    let w = world(FakeForge::new("o/r").with_issue(task(25, "x", &[])), FakeLlm::new().then(stopped));
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let comments = w.forge.comment_bodies(25);
+    assert!(comments.last().unwrap().starts_with("🛑 The agent stopped working on this issue: the issue was assigned to `maddnik`."));
+    assert!(!comments.iter().any(|c| c.contains("failed")), "not counted as an attempt: {comments:?}");
+    assert!(!w.forge.labels(25).iter().any(|l| l == "agent-task" || l == "needs-human"));
+}
+
+#[test]
+fn a_stop_command_during_the_session_ends_it_and_keeps_the_work() {
+    let forge = Arc::new(FakeForge::new("o/r").with_issue(task(26, "x", &[])));
+    let human = forge.clone();
+    // the session runs on, as a real one does, until its stop check fires
+    let llm = FakeLlm::new().then_watched(move |job, stop| {
+        std::fs::write(job.cwd.join("half.txt"), "half").unwrap();
+        human.add_comment(26, "/agent stop");
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            if let Some(reason) = stop() {
+                return Err(LlmError::Failed(format!("{}: {reason}", team_core::claude::STOPPED_TEXT)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(Outcome { text: "still running".into(), num_turns: 30, ..Default::default() })
+    });
+    let w = world_arc(forge, llm);
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let last = w.forge.comment_bodies(26).last().unwrap().clone();
+    assert!(last.starts_with("🛑 The agent stopped working on this issue: `someone` asked the agent to stop."), "{last}");
+    let branch = Store::new(&w.ctx.paths.sessions()).load("o/r", 26).unwrap().branch_name;
+    assert!(fake::pushed_file(&w.origin, &branch, "half.txt").is_some());
+    assert!(w.forge.s.lock().unwrap().prs.is_empty());
+}
+
+#[test]
+fn an_issue_closed_during_the_session_ends_it_silently() {
+    let forge = Arc::new(FakeForge::new("o/r").with_issue(task(27, "x", &[])));
+    let human = forge.clone();
+    let llm = FakeLlm::new().then(move |job| {
+        std::fs::write(job.cwd.join("late.txt"), "x").unwrap();
+        human.s.lock().unwrap().issues.get_mut(&27).unwrap().state = "closed".into();
+        Ok(Outcome { text: SUMMARY.into(), num_turns: 30, ..Default::default() })
+    });
+    let w = world_arc(forge, llm);
+    assert!(coder().cycle(&w.ctx).unwrap());
+    assert!(w.forge.s.lock().unwrap().prs.is_empty());
+    assert!(!w.forge.comment_bodies(27).iter().any(|c| c.contains("🛑")), "nobody needs a note on a closed issue");
+    assert!(Store::new(&w.ctx.paths.sessions()).load("o/r", 27).is_none());
+    assert!(!w.forge.labels(27).iter().any(|l| l == "agent-running" || l == "needs-human"));
+}
+
+#[test]
+fn a_takeover_while_paused_by_the_usage_limit_is_seen_on_resume() {
+    let limit = chrono::Local::now() + chrono::Duration::hours(1);
+    let llm = FakeLlm::new().then(move |_| Err(LlmError::UsageLimit(team_core::config::Backend::Claude, limit))).reply(SUMMARY, Some("f.txt"));
+    let w = world(FakeForge::new("o/r").with_issue(task(28, "x", &[])), llm);
+    let mut c = coder();
+    assert!(matches!(c.cycle(&w.ctx), Err(crate::ctx::RoleError::UsageLimit(_, _))));
+    // during the pause Nik takes the issue
+    w.forge.s.lock().unwrap().issues.get_mut(&28).unwrap().assignees.push(team_core::gh::User { login: "MaddNik".into() });
+    assert!(c.cycle(&w.ctx).unwrap());
+    assert_eq!(w.llm.calls(), 1, "no second session");
+    assert!(w.forge.comment_bodies(28).last().unwrap().contains("the issue was assigned to `maddnik`"));
+}
+
+#[test]
+fn a_stop_shortly_before_a_crash_is_a_stop_not_a_requeue() {
+    let forge = Arc::new(FakeForge::new("o/r").with_issue(task(29, "x", &[])));
+    let human = forge.clone();
+    let llm = FakeLlm::new().then(move |_| {
+        human.add_comment(29, "/agent stop");
+        Err(LlmError::Failed("Claude hing (1800 s ohne Ausgabe) und wurde beendet".into()))
+    });
+    let w = world_arc(forge, llm);
+    assert!(coder().cycle(&w.ctx).unwrap());
+    let comments = w.forge.comment_bodies(29);
+    assert!(comments.last().unwrap().contains("asked the agent to stop"), "{comments:?}");
+    assert!(!comments.iter().any(|c| c.contains("failed")), "no failed attempt: {comments:?}");
+    assert!(!w.forge.labels(29).iter().any(|l| l == "agent-task"), "not re-queued");
 }

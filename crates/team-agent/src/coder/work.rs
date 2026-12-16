@@ -5,6 +5,7 @@
 use super::finish;
 use super::pickup::{self, Release};
 use super::prompt;
+use super::watch::{self, Watch};
 use crate::ctx::{Ctx, RoleError, RoleResult};
 use crate::directives;
 use crate::llm::{Job, LlmError};
@@ -14,7 +15,7 @@ use crate::workspace::RepoSetup;
 use std::path::PathBuf;
 use team_core::detail;
 use team_core::gh::Issue;
-use team_core::git::commit_and_push;
+use team_core::git::{commit_and_push, run_git, Pushed};
 
 const FAILED_MARK: &str = "<!-- team-agent:attempt-failed -->";
 const GAVE_UP_MARK: &str = "<!-- team-agent:gave-up -->";
@@ -37,6 +38,10 @@ impl IssueRun<'_> {
         let branch = pickup::branch_for(setup.forge.as_ref(), &setup.clone, &issue, state.as_ref());
         let mut state = state.unwrap_or_else(|| SessionState::new(&setup.repo, n, &branch));
         state.branch_name = branch.clone();
+        if state.claim_assignees.is_none() {
+            let own = ctx.login.to_lowercase();
+            state.claim_assignees = Some(issue.assignees.iter().map(|u| u.login.to_lowercase()).filter(|l| *l != own).collect());
+        }
         if !state.in_review && matches!(pickup::agent_pr(setup.forge.as_ref(), n), Ok(Some(_))) {
             // the PR exists already (e.g. made by the other machine): continue with the review
             state.in_review = true;
@@ -55,22 +60,19 @@ impl IssueRun<'_> {
             Err(e) => return self.fail(&issue, &mut state, &format!("worktree setup failed: {e}")),
         };
         if !state.in_review {
-            match self.sessions(&issue, &mut state, &worktree)? {
+            match self.sessions(&issue, &mut state, &worktree, &base)? {
                 Flow::Continue => {}
                 Flow::Stop => return Ok(()),
                 Flow::Fail(e) => return self.fail(&issue, &mut state, &e),
-                Flow::Human(reason) => {
-                    self.hand_over(&issue, &mut state, &reason);
-                    return Ok(());
-                }
             }
         }
         match finish::finish(ctx, setup, self.store, &issue, &mut state, &worktree, &base) {
             Ok(()) => Ok(()),
-            Err(RoleError::UsageLimit(t)) => {
+            Err(RoleError::UsageLimit(backend, t)) => {
                 self.store.save(&state);
-                Err(RoleError::UsageLimit(t))
+                Err(RoleError::UsageLimit(backend, t))
             }
+            Err(RoleError::Unavailable(e)) => { self.store.save(&state); Err(RoleError::Unavailable(e)) },
             Err(RoleError::Failed(e)) => self.fail(&issue, &mut state, &e),
         }
     }
@@ -87,6 +89,8 @@ impl IssueRun<'_> {
         }
         let base = team.unwrap_or_else(|| setup.working_branch.clone());
         let wt = setup.clone.worktree(&self.ctx.paths.worktree(&setup.repo, branch), branch, &base)?;
+        super::tooling::ensure_catalog();
+        super::code_index::ensure(&wt);
         Ok(Some((wt, base)))
     }
 
@@ -112,53 +116,99 @@ impl IssueRun<'_> {
         }
     }
 
-    fn sessions(&self, issue: &Issue, state: &mut SessionState, worktree: &std::path::Path) -> RoleResult<Flow> {
+    fn sessions(&self, issue: &Issue, state: &mut SessionState, worktree: &std::path::Path, base: &str) -> RoleResult<Flow> {
         let (ctx, setup) = (self.ctx, self.setup);
         let forge = setup.forge.as_ref();
         let n = issue.number;
         let complex = prompt::is_complex(ctx, issue);
         let b = &ctx.cfg.budgets;
-        let (max_turns, max_tokens) = if complex { (b.max_turns_complex, b.max_tokens_complex) } else { (b.max_turns_regular, b.max_tokens_regular) };
+        let (max_turns, max_cost) = if complex { (b.max_turns_complex, b.max_cost_usd_complex) } else { (b.max_turns_regular, b.max_cost_usd_regular) };
+        let tooling = super::tooling::note(worktree, base);
+        let map = crate::repo_map::section(worktree);
+        let claimed_at = pickup::claimed_at(forge, n);
+        let watch = Watch::new(forge, n, &ctx.cfg.labels.running, &ctx.login, &state.branch_name, claimed_at.as_deref(), state.claim_assignees.as_deref().unwrap_or_default());
         loop {
             let current = match forge.issue(n) {
                 Ok(i) => i,
                 Err(e) => return Ok(Flow::Fail(e)),
             };
-            if current.state != "open" {
-                crate::log::info(&format!("#{n} wurde geschlossen — Arbeit beendet"));
-                self.store.delete(&setup.repo, n);
-                pickup::release(ctx, forge, n, Release::Done);
-                return Ok(Flow::Stop);
+            if let Some(reason) = watch.check_now() {
+                return Ok(self.stopped(n, state, worktree, base, &reason));
             }
             if state.session_count >= b.max_sessions {
-                return Ok(Flow::Human(format!("{} Claude sessions did not finish this issue", state.session_count)));
+                return Ok(self.out_of_budget(n, state, worktree, base, &format!("{} sessions", state.session_count)));
+            }
+            let rounds = b.max_budget_rounds.max(1);
+            if state.total_cost_usd > max_cost * f64::from(rounds) {
+                // a resume after a crash or a failed PR step must not start one more session
+                let why = format!("${:.2} in {rounds} budget round(s) of ${max_cost:.2}", state.total_cost_usd);
+                return Ok(self.out_of_budget(n, state, worktree, base, &why));
             }
             let labels = crate::forge::label_names(&current.labels);
             let choice = match team_core::provider::choose(&ctx.cfg, &setup.repo, &labels) {
                 Ok(c) => c,
+                Err(e) if ctx.cfg.repo(&setup.repo).is_some_and(|r| r.profile.is_some()) => return Err(RoleError::Unavailable(e)),
                 Err(e) => return Ok(Flow::Fail(e)),
             };
-            let text = prompt::session(ctx, &setup.repo, &current, state)?;
-            let job = Job { prompt: text, cwd: worktree.to_path_buf(), model: choice.model, max_turns, env: choice.env, label: label(&setup.repo, "issue", n), max_duration: None, tools: None };
+            let text = format!("{}{tooling}{map}", prompt::session(ctx, &setup.repo, &current, state)?);
+            let job = Job { policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Coder, labels: labels.clone() }, repo: setup.repo.clone(), prompt: text, cwd: worktree.to_path_buf(), model: choice.model, max_turns, env: choice.env, label: label(&setup.repo, "issue", n), max_duration: None, tools: None };
             crate::log::info(&format!("#{n}: Sitzung {} ({})", state.session_count + 1, choice.why));
-            let out = match ctx.llm.run(&job) {
+            let out = match watch.beside(|stop| ctx.llm.run_watched(&job, stop)) {
                 Ok(o) => o,
-                Err(LlmError::UsageLimit(t)) => {
+                Err(LlmError::UsageLimit(backend, t)) => {
                     self.store.save(state);
-                    return Err(RoleError::UsageLimit(t));
+                    return Err(RoleError::UsageLimit(backend, t));
                 }
-                Err(LlmError::Failed(e)) => return Ok(Flow::Fail(e)),
+                Err(LlmError::Unavailable(e)) => { self.store.save(state); return Err(RoleError::Unavailable(e)); }
+                Err(LlmError::Failed(e)) => {
+                    // a stop posted shortly before a crash must not be undone by the re-queue
+                    // (its new claim comment would move the watch's anchor past it)
+                    let reason = stop_reason(&e).map(str::to_string).or_else(|| {
+                        let late = watch.check_now();
+                        if late.is_some() {
+                            crate::log::warn(&format!("#{n}: Sitzung scheiterte ({}), das Issue wurde inzwischen gestoppt", e.chars().take(200).collect::<String>()));
+                        }
+                        late
+                    });
+                    match reason {
+                        Some(reason) => return Ok(self.stopped(n, state, worktree, base, &reason)),
+                        None => return Ok(Flow::Fail(e)),
+                    }
+                }
             };
             state.add_session(out.num_turns, out.usage.total(), out.estimated_cost());
+            let u = &out.usage;
+            crate::log::info(&format!(
+                "#{n}: Sitzung ${:.2} — Cache-Reads {:.1} M, Cache-Writes {:.1} M, Output {:.0} K, {} Shell-Aufrufe",
+                out.estimated_cost(),
+                u.cache_read as f64 / 1e6,
+                u.cache_creation as f64 / 1e6,
+                u.output as f64 / 1e3,
+                out.bash_commands.len()
+            ));
             state.count_tools(&out.bash_commands);
             state.last_output = out.text.chars().take(5000).collect();
-            if state.total_tokens > max_tokens {
-                self.budget_stop(n, state, max_tokens);
-                return Ok(Flow::Stop);
+            // the in-session check runs every few minutes; a stop in the last ones must
+            // still keep the PR from being opened
+            if let Some(reason) = watch.check_now() {
+                return Ok(self.stopped(n, state, worktree, base, &reason));
             }
             if !out.reached_max_turns {
+                // finished work goes to review even past the budget: the budget limits
+                // further sessions, it must not throw away a session that is already paid for
+                if state.total_cost_usd > max_cost {
+                    state.note(&format!("Budget exceeded (${:.2} of ${max_cost:.2}) by a finished session — opening the PR anyway", state.total_cost_usd));
+                }
                 self.store.save(state);
                 return Ok(Flow::Continue);
+            }
+            if state.total_cost_usd > max_cost * f64::from(state.budget_rounds + 1) {
+                if state.budget_rounds + 1 < rounds {
+                    self.budget_checkpoint(n, state, max_cost, rounds, worktree, base);
+                    continue;
+                }
+                let why = format!("${:.2} in {rounds} budget round(s) of ${max_cost:.2}", state.total_cost_usd);
+                return Ok(self.out_of_budget(n, state, worktree, base, &why));
             }
             self.continuation(n, state, worktree);
         }
@@ -177,13 +227,94 @@ impl IssueRun<'_> {
         let _ = self.setup.forge.comment(n, &body);
     }
 
-    fn budget_stop(&self, n: u64, state: &mut SessionState, limit: u64) {
-        let body = format!("⚠️ **Token budget exceeded**\n\nThis issue has consumed {} tokens (limit: {}).\n\nCost so far: ${:.2}\n\nThe agent is stopping to prevent excessive costs. Please review the issue complexity or increase the budget limit if needed.", thousands(state.total_tokens), thousands(limit), state.total_cost_usd);
+    /// A budget round is used up unfinished: the work so far goes to origin, the next session
+    /// first checks what is left and either finishes or narrows the scope (Max, 2026-12-04: the
+    /// agent keeps working on large issues instead of waiting for a human who is not there).
+    fn budget_checkpoint(&self, n: u64, state: &mut SessionState, per_round: f64, rounds: u32, worktree: &std::path::Path, base: &str) {
+        state.budget_rounds += 1;
+        let done = state.budget_rounds;
+        let wip = self.push_wip(n, state, worktree, base, &format!("budget round {done}"));
+        let left = rounds - done;
+        let last = if left == 1 { " This is the last round." } else { "" };
+        let body = format!(
+            "💾 **Budget round {done} of {rounds} used** (${:.2}, ${per_round:.2} per round, {} sessions) without finishing.{wip}\n\nThe agent goes on: the next session first checks the branch against this issue and either finishes it or completes a self-contained, tested part and lists the rest as follow-ups.{last}",
+            state.total_cost_usd, state.session_count
+        );
         let _ = self.setup.forge.comment(n, &body);
-        state.note(&format!("Stopped: Token budget exceeded ({} tokens)", thousands(state.total_tokens)));
-        state.handed_to_human = true;
+        state.note(&format!(
+            "Budget checkpoint: round {done} of {rounds} used (${:.2}). Before coding on, compare the branch (git log, git diff against the base) with the issue and decide the remaining scope. If it will not fit in the remaining {left} round(s), first finish a self-contained, tested part and list the rest under 'Follow-ups' in your final summary.{last}",
+            state.total_cost_usd
+        ));
         self.store.save(state);
-        pickup::release(self.ctx, self.setup.forge.as_ref(), n, Release::Human);
+    }
+
+    /// Every budget round (or the session cap) is used up unfinished: the work so far goes to
+    /// review as a PR, marked unfinished, so the reviewer and the product owner can finish it
+    /// or split the rest into new issues. With nothing written at all the issue goes back to the
+    /// product owner (needs-human, which its budget rule picks up).
+    fn out_of_budget(&self, n: u64, state: &mut SessionState, worktree: &std::path::Path, base: &str, why: &str) -> Flow {
+        let dirty = run_git(Some(worktree), &["status", "--porcelain"], false).map(|s| !s.trim().is_empty()).unwrap_or(true);
+        if !dirty && finish::commits_ahead(worktree, base).is_ok_and(|ahead| ahead == 0) {
+            // finish() would close an untouched issue as "already resolved"
+            let _ = self.setup.forge.comment(n, &format!(
+                "⏳ **Budget used up** ({why}) without any change on the branch. The issue needs a different approach or a smaller scope: the product owner re-scopes or splits it."
+            ));
+            state.note(&format!("Budget used up ({why}) without changes: back to the product owner"));
+            state.handed_to_human = true;
+            self.store.save(state);
+            pickup::release(self.ctx, self.setup.forge.as_ref(), n, Release::Human);
+            return Flow::Stop;
+        }
+        let wip = self.push_wip(n, state, worktree, base, "budget used up");
+        let body = format!(
+            "⏳ **Budget used up** ({why}, {} tokens, mostly cached context) without finishing.{wip}\n\nThe work so far goes to review as a PR marked unfinished; the remaining scope should become follow-up issues.",
+            thousands(state.total_tokens)
+        );
+        let _ = self.setup.forge.comment(n, &body);
+        state.note(&format!("Budget used up ({why}): the unfinished work goes to review"));
+        // kept by pr_summary whether or not the last session wrote a summary block
+        state.last_output = format!(
+            "=== PR SUMMARY ===\n{} the budget is used up ({why}). This PR holds the work so far; the remaining scope belongs in follow-up issues.\n\n{}\n=== END ===",
+            finish::UNFINISHED,
+            crate::pr_text::pr_summary(&state.last_output)
+        );
+        self.store.save(state);
+        Flow::Continue
+    }
+
+    /// A human took the issue over: keep what the agent did, step aside. A closed issue
+    /// ends silently, as it always did — nobody continues its work.
+    fn stopped(&self, n: u64, state: &mut SessionState, worktree: &std::path::Path, base: &str, reason: &str) -> Flow {
+        let (ctx, forge) = (self.ctx, self.setup.forge.as_ref());
+        crate::log::info(&format!("{}#{n}: Arbeit beendet — {reason}", self.setup.repo));
+        if reason == watch::CLOSED {
+            self.store.delete(&self.setup.repo, n);
+        } else {
+            let wip = self.push_wip(n, state, worktree, base, "stopped");
+            let _ = forge.comment(n, &format!("🛑 The agent stopped working on this issue: {reason}.{wip}"));
+            state.note(&format!("Stopped: {reason}"));
+            state.handed_to_human = true;
+            self.store.save(state);
+        }
+        pickup::release(ctx, forge, n, Release::Done);
+        Flow::Stop
+    }
+
+    /// Commits and pushes unfinished work; returns a sentence for the issue comment. A
+    /// worktree without changes or commits pushes nothing (no empty branch on origin).
+    fn push_wip(&self, n: u64, state: &SessionState, worktree: &std::path::Path, base: &str, why: &str) -> String {
+        let dirty = run_git(Some(worktree), &["status", "--porcelain"], false).map(|s| !s.trim().is_empty()).unwrap_or(true);
+        if !dirty && finish::commits_ahead(worktree, base).is_ok_and(|ahead| ahead == 0) {
+            return String::new();
+        }
+        match commit_and_push(worktree, &state.branch_name, &format!("Agent: work in progress on #{n} ({why})")) {
+            Ok(Pushed::Yes) => format!(" Work in progress is on branch `{}`.", state.branch_name),
+            Ok(Pushed::Nothing) => String::new(),
+            Err(e) => {
+                crate::log::warn(&format!("#{n}: Zwischenstand nicht gepusht: {e}"));
+                format!(" Pushing the work in progress failed (`{}`); it is still in the agent's worktree.", e.chars().take(200).collect::<String>())
+            }
+        }
     }
 
     /// Not an error but nothing more the agent can do: a human takes over.
@@ -234,6 +365,11 @@ impl IssueRun<'_> {
     }
 }
 
+/// The reason behind a session error, if the issue watch ended the session.
+fn stop_reason(err: &str) -> Option<&str> {
+    err.strip_prefix(team_core::claude::STOPPED_TEXT)?.strip_prefix(": ")
+}
+
 /// Failed attempts since the last give-up (a human re-queue starts a fresh count).
 fn attempts_on_github(forge: &dyn crate::forge::Forge, n: u64) -> u32 {
     let comments = forge.comments(n).unwrap_or_default();
@@ -245,6 +381,4 @@ pub enum Flow {
     Continue,
     Stop,
     Fail(String),
-    /// stop and hand to a human (not counted as a failed attempt)
-    Human(String),
 }

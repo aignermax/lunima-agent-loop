@@ -5,6 +5,39 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Default CLI for team chat. Project sessions use each repository's routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Backend {
+    #[default]
+    Claude,
+    Codex,
+    Openrouter,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Eco,
+}
+
+impl Backend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Openrouter => "OpenRouter",
+            Self::OpenAi => "OpenAI API",
+            Self::Eco => "Moonshot/eco",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Runner {
+    pub backend: Backend,
+    /// Codex model for every role; empty = Codex CLI default. Claude uses `models`.
+    pub model: String,
+}
+
 /// How a repo's coder sessions are routed (see `provider`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -16,6 +49,11 @@ pub enum Routing {
     Kimi,
     /// Kimi via OpenRouter mandatory; only the `claudeapi` label escapes it
     KimiOnly,
+    /// ChatGPT subscription; never sends project code to Kimi.
+    Codex,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Eco,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,11 +64,13 @@ pub struct RepoConfig {
     /// the coder works on this repo
     pub coder: bool,
     pub routing: Routing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::project::ProjectProfile>,
 }
 
 impl Default for RepoConfig {
     fn default() -> Self {
-        Self { name: String::new(), coder: true, routing: Routing::Claude }
+        Self { name: String::new(), coder: true, routing: Routing::Claude, profile: None }
     }
 }
 
@@ -111,15 +151,19 @@ pub struct Models {
     pub coder: String,
     /// complex issues and the claudeapi label
     pub premium: String,
+    /// the one code review per PR (runs the `code-review` skill): Sonnet is enough
     pub reviewer: String,
     pub reviewer_critical: String,
     pub product_owner: String,
+    /// answers in the team chat (every role)
+    pub chat: String,
 }
 
 impl Default for Models {
     fn default() -> Self {
         let opus = "claude-opus-5-5".to_string();
-        Self { coder: opus.clone(), premium: opus.clone(), reviewer: opus.clone(), reviewer_critical: opus.clone(), product_owner: opus }
+        let sonnet = "claude-sonnet-5-5".to_string();
+        Self { coder: opus.clone(), premium: opus.clone(), reviewer: sonnet.clone(), reviewer_critical: sonnet.clone(), product_owner: opus, chat: sonnet }
     }
 }
 
@@ -156,6 +200,8 @@ impl Endpoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Providers {
+    /// OpenAI Responses-compatible endpoint, executed by Codex.
+    pub openai: Endpoint,
     pub openrouter: Endpoint,
     pub eco: Endpoint,
     /// complex issues run the coder on the premium Claude model
@@ -164,30 +210,39 @@ pub struct Providers {
 
 impl Default for Providers {
     fn default() -> Self {
-        Self {
-            openrouter: Endpoint { base_url: "https://openrouter.ai/api".into(), model: "moonshotai/kimi-k3".into(), ..Default::default() },
-            eco: Endpoint { base_url: "https://api.moonshot.ai/anthropic".into(), model: "kimi-k2-thinking".into(), key_env: "MOONSHOT_API_KEY".into(), ..Default::default() },
-            complex_uses_premium: true,
-        }
+        Self { openai: Endpoint { base_url: "https://api.openai.com/v1".into(), key_env: "OPENAI_API_KEY".into(), ..Default::default() }, openrouter: Endpoint { base_url: "https://openrouter.ai/api".into(), model: "moonshotai/kimi-k3".into(), ..Default::default() }, eco: Endpoint { base_url: "https://api.moonshot.ai/anthropic".into(), model: "kimi-k2-thinking".into(), key_env: "MOONSHOT_API_KEY".into(), ..Default::default() }, complex_uses_premium: true }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Budgets {
+    pub timeout_minutes_regular: u64,
+    pub timeout_minutes_complex: u64,
     pub max_turns_regular: u32,
     pub max_turns_complex: u32,
     pub max_review_rounds_regular: u32,
     pub max_review_rounds_complex: u32,
     pub max_qa_fix_rounds: u32,
     pub reviewer_max_turns: u32,
+    /// turns of a session that fixes named review findings (capped by the issue's own turns)
+    pub retry_max_turns: u32,
     pub pr_feedback_max_rounds: u32,
     pub pr_feedback_max_turns: u32,
     /// coder sessions per issue (continuations after max turns)
     pub max_sessions: u32,
     /// a Claude session without any output for this long is killed
     pub inactivity_minutes: u64,
-    /// cumulative tokens per issue before the coder stops (third-party providers cost money)
+    /// cumulative cost per issue in USD (the CLI's own figure, else a cache-aware list-price
+    /// estimate) before the coder starts no further session
+    pub max_cost_usd_regular: f64,
+    pub max_cost_usd_complex: f64,
+    /// budget rounds per issue, each worth one `max_cost_usd_*`: when a round is used up
+    /// unfinished, the coder saves the work, checks what is left and starts the next round;
+    /// after the last one the work so far goes to review as a PR (never to a human)
+    pub max_budget_rounds: u32,
+    /// no longer a stop criterion: 98–99 % of a long session's tokens are cheap cache reads,
+    /// so a raw token count stopped nearly every run. Kept so existing team.toml files load.
     pub max_tokens_regular: u64,
     pub max_tokens_complex: u64,
     /// failed attempts (errors) per issue before the coder gives up
@@ -199,16 +254,22 @@ pub struct Budgets {
 impl Default for Budgets {
     fn default() -> Self {
         Self {
+            timeout_minutes_regular: 120,
+            timeout_minutes_complex: 120,
             max_turns_regular: 150,
             max_turns_complex: 500,
             max_review_rounds_regular: 1,
             max_review_rounds_complex: 2,
             max_qa_fix_rounds: 2,
             reviewer_max_turns: 80,
+            retry_max_turns: 60,
             pr_feedback_max_rounds: 3,
             pr_feedback_max_turns: 120,
-            max_sessions: 20,
+            max_sessions: 60,
             inactivity_minutes: 30,
+            max_cost_usd_regular: 150.0,
+            max_cost_usd_complex: 400.0,
+            max_budget_rounds: 3,
             max_tokens_regular: 20_000_000,
             max_tokens_complex: 50_000_000,
             max_attempts: 3,
@@ -226,6 +287,9 @@ pub struct Resources {
     pub min_free_mb: u64,
     /// no role starts new work below this much free RAM
     pub start_free_mb: u64,
+    /// Windows: `false` = sessions, builds and tests run on a hidden desktop, so the windows
+    /// their GUI tests open never appear on screen (`crate::desktop`); `true` = as before
+    pub show_session_windows: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,6 +313,12 @@ pub struct ProductOwner {
     pub customer_max_age_hours: u32,
     /// time budget of the customer command (desktop reviews + checkout/build per review)
     pub customer_timeout_minutes: u64,
+    /// short merge-only passes per machine and day, started as soon as an agent PR has passed
+    /// QA instead of waiting for the next slot (0 = off: only the interval passes merge)
+    pub merge_passes_per_day: u32,
+    /// a full pass is skipped while open PRs and issues are unchanged since the last one,
+    /// at most this long (hours; 0 = never skip): the daily kill review still runs
+    pub unchanged_skip_hours: u64,
 }
 
 impl Default for ProductOwner {
@@ -265,6 +335,8 @@ impl Default for ProductOwner {
             customer_command: String::new(),
             customer_max_age_hours: 24,
             customer_timeout_minutes: 95,
+            merge_passes_per_day: 12,
+            unchanged_skip_hours: 24,
         }
     }
 }
@@ -389,6 +461,7 @@ impl Default for ProductDiscovery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TeamConfig {
+    pub runner: Runner,
     /// shown in claim comments; default: the computer name
     pub machine: String,
     pub poll_seconds: u64,
@@ -403,28 +476,31 @@ pub struct TeamConfig {
     pub ux_review: UxReview,
     pub product_discovery: ProductDiscovery,
     pub resources: Resources,
+    /// spreading the subscription's weekly budget up to its reset (`usage::hold`)
+    pub pacing: Pacing,
     /// `@agent` comments on PRs trigger the PR-feedback role
     pub pr_feedback_marker: String,
 }
 
+/// `[pacing]`: new Claude work waits while the account is ahead of an even spend of its
+/// weekly limit, so the budget lasts until the reset and a reserve stays for interactive use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pacing {
+    pub enabled: bool,
+    /// share of the weekly limit (percent) the agents leave unused at the reset
+    pub reserve_percent: u32,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self { enabled: true, reserve_percent: 15 }
+    }
+}
+
 impl Default for TeamConfig {
     fn default() -> Self {
-        Self {
-            machine: machine_name(),
-            poll_seconds: 15,
-            roles: Roles::default(),
-            repos: Vec::new(),
-            discovery: Discovery::default(),
-            labels: Labels::default(),
-            models: Models::default(),
-            providers: Providers::default(),
-            budgets: Budgets::default(),
-            product_owner: ProductOwner::default(),
-            ux_review: UxReview::default(),
-            product_discovery: ProductDiscovery::default(),
-            resources: Resources::default(),
-            pr_feedback_marker: "@agent".into(),
-        }
+        Self { runner: Runner::default(), machine: machine_name(), poll_seconds: 15, roles: Roles::default(), repos: Vec::new(), discovery: Discovery::default(), labels: Labels::default(), models: Models::default(), providers: Providers::default(), budgets: Budgets::default(), product_owner: ProductOwner::default(), ux_review: UxReview::default(), product_discovery: ProductDiscovery::default(), resources: Resources::default(), pacing: Pacing::default(), pr_feedback_marker: "@agent".into() }
     }
 }
 
@@ -491,6 +567,7 @@ impl TeamConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         for r in &self.repos {
+            if let Some(profile) = &r.profile { crate::project::validate(self, &r.name, profile)?; }
             if r.name.split('/').filter(|p| !p.is_empty()).count() != 2 {
                 return Err(format!("Repo „{}“ muss die Form owner/name haben.", r.name));
             }
@@ -508,6 +585,11 @@ impl TeamConfig {
         }
         if pd.weekly_budget_usd.is_nan() || pd.weekly_budget_usd < 0.0 {
             return Err("product_discovery.weekly_budget_usd darf nicht negativ sein.".into());
+        }
+        for (name, usd) in [("max_cost_usd_regular", self.budgets.max_cost_usd_regular), ("max_cost_usd_complex", self.budgets.max_cost_usd_complex)] {
+            if !usd.is_finite() || usd <= 0.0 {
+                return Err(format!("budgets.{name} muss eine positive Zahl (USD) sein."));
+            }
         }
         if !["none", "goatcounter", "file"].contains(&pd.analytics.as_str()) {
             return Err(format!("product_discovery.analytics „{}“: none | goatcounter | file erwartet.", pd.analytics));

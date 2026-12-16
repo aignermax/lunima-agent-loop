@@ -12,14 +12,23 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("coder-continuation", include_str!("../prompts/coder-continuation.md")),
     ("coder-retry", include_str!("../prompts/coder-retry.md")),
     ("reviewer", include_str!("../prompts/reviewer.md")),
-    ("qa-review", include_str!("../prompts/qa-review.md")),
     ("qa-fix", include_str!("../prompts/qa-fix.md")),
     ("pr-feedback", include_str!("../prompts/pr-feedback.md")),
     ("po-owner", include_str!("../prompts/po-owner.md")),
+    ("po-merge", include_str!("../prompts/po-merge.md")),
     ("discovery-scout", include_str!("../prompts/discovery-scout.md")),
     ("discovery-strategist", include_str!("../prompts/discovery-strategist.md")),
     ("discovery-critic", include_str!("../prompts/discovery-critic.md")),
 ];
+
+/// Appended to every prompt of a session with a shell: everything a tool returns stays in the
+/// context and is re-read on every later step, so the cheapest token is the one never fetched.
+pub const CONTEXT_RULES: &str = "\n\n## Keep the context small\n\
+Every tool result stays in your context and is re-read on each later step.\n\
+- GitHub: always name the fields you need, e.g. `gh pr view <n> --json title,body,headRefName,baseRefName,labels,statusCheckRollup`, `gh issue view <n> --json title,body,labels`. Never a plain `gh pr view` / `gh issue view` (it prints the whole comment history). For comments take only the newest ones you need: `--json comments --jq '.comments[-3:][] | {author: .author.login, body}'`.\n\
+- Diffs: `git diff --stat` first, then `git diff <base>...HEAD -- <file>` for the files you need.\n\
+- Files: read the part you need (a line range, `codegraph_node`, `codegraph_explore`), not whole large files.\n\
+- Build and test output: keep the end and the errors (the last ~60 lines), not the full log, unless you need more.\n";
 
 pub fn builtin(name: &str) -> Option<&'static str> {
     BUILTIN.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)

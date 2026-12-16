@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, s: &Snapshot, handle: &Handle) {
                 ui.vertical(|ui| {
                     let optional = if c.optional { " (optional)" } else { "" };
                     ui.label(RichText::new(format!("{}{optional}", c.title)).strong());
-                    ui.add(egui::Label::new(RichText::new(&c.detail).color(MUTED).size(13.0)).wrap());
+                    ui.add(egui::Label::new(RichText::new(&c.detail).color(MUTED).size(12.0)).wrap());
                 });
                 if let (false, Some((label, action))) = (c.ok, &c.action) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -6,8 +6,9 @@
 //! test_cmd = "dotnet test"
 //! ui_test_cmd = ""
 //! command_timeout_sec = 1800
-//! qa_review_enabled = true
 //! ```
+//!
+//! `qa_review_enabled` of older files is ignored: the coder's reviewer is the only code review.
 
 use std::path::Path;
 use toml::Value;
@@ -21,12 +22,11 @@ pub struct ProjectConfig {
     pub ui_test_cmd: String,
     pub agents_enabled: Vec<String>,
     pub command_timeout_sec: u64,
-    pub qa_review_enabled: bool,
 }
 
 impl Default for ProjectConfig {
     fn default() -> Self {
-        Self { build_cmd: String::new(), test_cmd: String::new(), ui_test_cmd: String::new(), agents_enabled: vec!["coder".into()], command_timeout_sec: 1800, qa_review_enabled: false }
+        Self { build_cmd: String::new(), test_cmd: String::new(), ui_test_cmd: String::new(), agents_enabled: vec!["coder".into()], command_timeout_sec: 1800 }
     }
 }
 
@@ -64,11 +64,6 @@ impl ProjectConfig {
             Some(other) => return Err(format!("{FILE}: command_timeout_sec ungültig: {other}")),
             None => {}
         }
-        c.qa_review_enabled = match v.get("qa_review_enabled") {
-            Some(Value::Boolean(b)) => *b,
-            Some(Value::String(t)) => t.trim().eq_ignore_ascii_case("true"),
-            _ => false,
-        };
         Ok(c)
     }
 }
@@ -99,10 +94,8 @@ mod tests {
         assert!(c.enabled("qa") && !c.enabled("pr-feedback"));
         assert_eq!(c.build_cmd, "dotnet build");
         assert_eq!(c.command_timeout_sec, 60);
-        assert!(!c.qa_review_enabled, "the string \"false\" must not enable the review");
         let c = ProjectConfig::parse("agents_enabled = [\"qa\", \"pr-feedback\"]\nqa_review_enabled = true").unwrap();
-        assert_eq!(c.agents_enabled, vec!["qa", "pr-feedback"]);
-        assert!(c.qa_review_enabled);
+        assert_eq!(c.agents_enabled, vec!["qa", "pr-feedback"], "an old qa_review_enabled key is ignored, not an error");
         assert_eq!(ProjectConfig::parse("agents_enabled = []").unwrap().agents_enabled, vec!["coder"]);
     }
 

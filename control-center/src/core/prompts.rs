@@ -37,11 +37,11 @@ fn normalise(text: &str) -> String {
 /// (prompt name, role, title) in display order.
 const TITLES: &[(&str, &str, &str)] = &[
     ("po-owner", "Product Owner", "PO-Lauf"),
+    ("po-merge", "Product Owner", "Merge nach QA"),
     ("coder-initial", "Coder", "Neues Issue umsetzen"),
     ("coder-continuation", "Coder", "Arbeit fortsetzen"),
     ("coder-retry", "Coder", "Review-Befunde einarbeiten"),
     ("reviewer", "Reviewer", "PR prüfen"),
-    ("qa-review", "QA-Tester", "QA-Review"),
     ("qa-fix", "QA-Tester", "QA-Fehler beheben"),
     ("pr-feedback", "PR-Feedback", "Kommentar umsetzen"),
 ];

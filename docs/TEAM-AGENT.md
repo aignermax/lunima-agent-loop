@@ -80,6 +80,38 @@ Free RAM is `MemAvailable` (Linux) or `GlobalMemoryStatusEx` (Windows); on other
 the guard is off. It reacts to the whole machine, so memory used by other programs also
 stops agent work; that is intended.
 
+## Hidden desktop (Windows)
+
+Sessions run the repos' tests, and GUI tests (Tk, WPF, Avalonia …) open real windows. On
+Windows these used to pop up on the user's screen and take the focus; CI runs them under
+an invisible display (xvfb). `team_core::desktop` is the Windows counterpart: Claude/Codex
+sessions, the test gate and QA commands start on a desktop of their own
+(`LunimaAgentSessions` in the user's window station) that is never switched to. Windows
+and GDI work there as usual, and everything a session starts inherits that desktop.
+
+- The agent binary is its own launcher (`lunima-team-agent __on-hidden-desktop <program>
+  <args …>`): it starts itself again on the hidden desktop with the same command line,
+  and that second stage runs the program exactly as the agent would have (`.cmd` CLIs,
+  quoting). A timeout or the memory guard still kills the whole tree.
+- Hidden: Claude/Codex sessions and the projects' `build_cmd`/`test_cmd`/`ui_test_cmd`
+  (`shell::run_shell_hidden`). Every other shell command stays on the user's desktop, in
+  particular the UX review and the PO's `customer_command`: their testers drive the app
+  through screenshots and input, and input (`SendInput`) is refused on the hidden desktop.
+- Screen grabs (`PIL.ImageGrab`) fail on the hidden desktop; `PrintWindow` works.
+- Nobody can answer a dialog there: a modal dialog (assert, error report, a Git
+  Credential Manager login) blocks until the inactivity or session timeout kills the tree,
+  and a GUI program started detached (`start`, `Start-Process`) outside that tree lives on
+  invisibly until it exits or is ended in the Task Manager.
+- The agent's own git commands (commit, push) are not wrapped: a repo hook that runs GUI
+  tests would still show its windows.
+- If the desktop cannot be created, the program runs visibly as before (stderr says why).
+- `lunima-team-agent __desktop-name` prints the desktop a process runs on.
+
+```toml
+[resources]
+show_session_windows = false   # true = windows appear on screen as before
+```
+
 ## Team chat and memory
 
 Max talks to every role in the Control Center (Team page); the roles talk to each other.
@@ -107,8 +139,8 @@ team/memory/<role>.md    standing instructions — appended to every prompt of t
   validates like the Settings page; every save writes a per-process temp file.
 - **Memory and notes reach the work**: `Ctx::render` adds the role's memory, the notes and
   answers teammates left in the last 14 days and the commands to every prompt of that role
-  (coder, QA fix → coder; PO; PR feedback). The read-only reviewers (`reviewer`,
-  `qa-review`) get memory and notes in front of the prompt, so their verdict block stays
+  (coder, QA fix → coder; PO; PR feedback). The read-only reviewer (`reviewer`) gets memory
+  and notes in front of the prompt, so their verdict block stays
   last; discovery stages get memory and notes but no commands (sandboxed, no shell). The
   nightly UX tester does not read memory.
 - Escalation: a role asks its product owner first and Max only when the PO is off or can't
@@ -171,8 +203,48 @@ branch (`agent/issue-N-*` on origin is reused; continuation sessions push their 
   akhetonics-desktop; this replaces the WSL scripts `clone-deps.sh`/`sync-deps.sh`.
 - No test-gate fallback to `smart_test.py`: it only runs `dotnet test` (unfiltered, which is
   heavy, or wrong in non-.NET repos). Without `test_cmd` in `.agent.toml` the gate is skipped.
-- Not ported: stacked PRs, codegraph sync, extra `AGENT_SKIP_LABELS` / several
+- Not ported: stacked PRs, extra `AGENT_SKIP_LABELS` / several
   `AGENT_PR_LABELS`, `--once <issue>`, the dashboard's "restart issue" / "update base branch".
+
+## Tokens: one review, lean context, pacing
+
+Measured over four weeks (1.3 B tokens, 96 % of them cache reads), the cost is context size ×
+steps. What keeps both small:
+
+- **One code review per PR.** The coder's `reviewer` session runs Claude Code's `code-review`
+  skill once (`low`, `medium` for complex/critical issues) plus the acceptance criteria,
+  tests and the guide's hard rules, on Sonnet (`models.reviewer`). QA no longer asks a model
+  (it builds and tests), the PostToolUse comment hook is gone (comment hygiene is part of the
+  review) and the PO merges reviewed PRs without reviewing the code again.
+- **Targeted retries.** A retry gets the findings and the changed files (`git diff --stat`),
+  fixes exactly those, runs only the touched tests and has its own budget
+  (`budgets.retry_max_turns`, default 60); QA fixes use the same budget.
+- **Lean context.** Every shell prompt carries "Keep the context small" (`gh --json` fields,
+  newest comments only, diff stat before diff, line ranges, short build tails). The repo's
+  guide is loaded by the CLI (Claude: `CLAUDE.md`; Codex: `AGENTS.md`, falling back to
+  `CLAUDE.md`) and prompts say not to read it again; a backend that loads neither is told
+  which file to read once.
+- **Repository map.** `repo_map::section` builds ≤ 6000 characters from the worktree's
+  CodeGraph index (read-only SQLite): areas with file/symbol counts and the 30 types used from
+  the most other files. Coder sessions, QA fixes, PR feedback and the PO's full pass get it;
+  the PO clone is indexed too and synced before each pass. `lunima-team-agent repo-map <dir>`
+  prints it.
+- **Models.** Coder, premium and PO stay on Opus; reviewer, critical reviewer and the team
+  chat (`models.chat`) run on Sonnet.
+- **Pacing** (`[pacing]`, default on, reserve 15 %). Claude reports the account's five-hour
+  and seven-day utilisation in its stream (`rate_limit_event`); the agent keeps the newest in
+  `state/limits.json`. A role whose every backend is Claude starts no new work while the
+  week's use is ahead of an even spend up to the reset (`(1 − reserve) × elapsed + 5 %`), and
+  none in a five-hour window that is ≥ 90 % used. So the weekly budget is used up close to
+  the reset instead of hitting the hard limit mid-week, and the reserve stays for Max. Codex
+  reports no utilisation and is not paced; QA runs no model. The figure counts every use of
+  the account, interactive sessions included.
+- **Tokens page** in the Control Center: the limit windows against the plan, tokens per role
+  for today / 7 / 28 days and what they went to (implementation, review, retries, QA fixes,
+  PO passes, merge checks), read incrementally from `logs/<role>/*.jsonl`.
+- **Housekeeping.** Once a day per repo the coder removes worktrees below `work/wt` unused for
+  7 days without uncommitted tracked changes (the local branch stays); empty logs of CLIs
+  that failed before their first event are deleted.
 
 ## Product Owner (role `product-owner`, port of the C# loop)
 
@@ -187,6 +259,12 @@ and the C# loop's headless env (no background tasks, 30-min foreground Bash).
   so every machine computes the same slots; at most `max_runs_per_day` passes per machine and day.
 - **Worth it**: a pass is skipped without Claude when there is no open agent PR, the backlog has at
   least `backlog_min` task issues and no customer review is configured (checked ≤ every 5 min).
+  It is also skipped when the backlog (PR heads, labels, issue titles; FNV fingerprint) did not
+  change since the last full pass, for up to `unchanged_skip_hours` (24; 0 = never).
+- **Merge check after QA** (event-driven): when an agent PR's head passed QA, a short `po-merge`
+  pass (40 turns, 20 min) merges it if review, CI, base and analog scope check out, at most
+  `merge_passes_per_day` times (12; 0 = off) and once per head. It runs under the PO's run lock
+  and gives its heads back on a usage limit.
 - **One machine per slot**: the pass claims `refs/team-locks/po-slot-<interval>-<slot>` (atomic
   create). The ref stays as the record that the slot ran; the other machine gets 422 and records
   `skipped` ("lief auf einem anderen Rechner"). Refs of the two previous slots are deleted. A usage

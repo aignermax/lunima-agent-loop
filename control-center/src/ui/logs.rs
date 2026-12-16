@@ -49,7 +49,7 @@ const FILTERS: [(Filter, &str); 6] = [
 
 impl LogsPage {
     pub fn show(&mut self, ui: &mut Ui, s: &Snapshot) {
-        page_title(ui, "Protokolle", "agent.log (alle Rollen, Fehlerursachen) und die Claude-Sitzungen jeder Rolle im Rohformat.");
+        page_title(ui, "Protokolle", "agent.log (alle Rollen, Fehlerursachen) und die Runner-Sitzungen jeder Rolle im Rohformat.");
         ui.horizontal(|ui| {
             for (f, label) in FILTERS {
                 if ui.selectable_label(self.filter == f, label).clicked() {
@@ -71,7 +71,7 @@ impl LogsPage {
                     egui::ScrollArea::vertical().id_salt("log-list").max_height(540.0).show(ui, |ui| {
                         for f in &files {
                             let label = format!("{}  ·  {} KB", f.name, f.size.div_ceil(1024));
-                            if ui.selectable_label(self.selected.as_ref() == Some(&f.path), RichText::new(label).size(12.5)).clicked() {
+                            if ui.selectable_label(self.selected.as_ref() == Some(&f.path), RichText::new(label).size(11.5)).clicked() {
                                 self.selected = Some(f.path.clone());
                             }
                         }
@@ -86,7 +86,9 @@ impl LogsPage {
     }
 
     fn viewer(&mut self, ui: &mut Ui, s: &Snapshot) {
-        let Some(path) = self.selected.clone() else { return };
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
         let size = s.logs.iter().find(|f| f.path == path).map(|f| f.size).unwrap_or(0);
         if self.cached.as_ref().is_none_or(|(p, sz, _)| p != &path || *sz != size) {
             self.cached = Some((path.clone(), size, tail(&path, TAIL_LINES)));
@@ -94,13 +96,13 @@ impl LogsPage {
         let text = self.cached.as_ref().map(|(_, _, t)| t.as_str()).unwrap_or("");
         card(ui, None, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("letzte {TAIL_LINES} Zeilen")).color(MUTED).size(12.0));
+                ui.label(RichText::new(format!("letzte {TAIL_LINES} Zeilen")).color(MUTED).size(11.0));
                 if ui.small_button("Datei öffnen").clicked() {
                     sys::open_path(&path);
                 }
             });
             egui::ScrollArea::both().id_salt("log-view").max_height(530.0).stick_to_bottom(true).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).extend());
+                ui.add(egui::Label::new(RichText::new(text).monospace().size(11.0)).extend());
             });
         });
     }

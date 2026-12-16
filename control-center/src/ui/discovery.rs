@@ -44,7 +44,7 @@ fn status(ui: &mut Ui, s: &Snapshot, d: &DiscoveryView, handle: &Handle) {
             let next = st.next_due.as_deref().and_then(parse_time).map(|t| format!(" · nächster Lauf {}", relative(t, now))).unwrap_or_default();
             ui.label(format!("Woche {}{stage} · {} · Versuche {}{next}", st.week, dc::result_label(&st.last_result), st.attempts));
             if !st.last_note.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&st.last_note).color(MUTED).size(12.5)).wrap());
+                ui.add(egui::Label::new(RichText::new(&st.last_note).color(MUTED).size(11.5)).wrap());
             }
             muted(ui, format!("Neue Belege {} (Duplikate verworfen {}) · Issues angelegt {}", st.evidence_added, st.duplicates_dropped, st.issues_created));
             ui.horizontal(|ui| {
@@ -141,7 +141,7 @@ fn costs(ui: &mut Ui, d: &DiscoveryView) {
             ui.label(RichText::new("Stufen dieser Woche").strong());
             egui::Grid::new("stages").num_columns(6).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["Stufe", "Modell", "Dauer", "Tokens", "Kosten", "Ergebnis"] {
-                    ui.label(RichText::new(h).color(MUTED).size(12.0));
+                    ui.label(RichText::new(h).color(MUTED).size(11.0));
                 }
                 ui.end_row();
                 for r in stages {
@@ -191,7 +191,7 @@ fn report(ui: &mut Ui, d: &DiscoveryView) {
     card(ui, Some("Letzter Bericht"), |ui| match &d.report {
         Some(text) => {
             egui::ScrollArea::vertical().id_salt("report").max_height(420.0).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text).monospace().size(12.5)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).monospace().size(11.5)).wrap());
             });
         }
         None => muted(ui, "Noch kein Bericht."),

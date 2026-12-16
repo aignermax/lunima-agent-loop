@@ -22,6 +22,8 @@ pub struct SessionState {
     pub attempts: u32,
     pub total_tokens: u64,
     pub total_cost_usd: f64,
+    /// budget rounds used up unfinished (`budgets.max_budget_rounds`)
+    pub budget_rounds: u32,
     pub completed: bool,
     pub pr_url: Option<String>,
     pub last_output: String,
@@ -32,6 +34,9 @@ pub struct SessionState {
     pub handed_to_human: bool,
     /// python-dev-tools runs over all sessions (PR stats)
     pub tool_runs: std::collections::BTreeMap<String, usize>,
+    /// assignees other than the agent when it claimed the issue (`None` until the first
+    /// run): a later one means a human took the issue over
+    pub claim_assignees: Option<Vec<String>>,
 }
 
 impl Default for SessionState {
@@ -48,6 +53,7 @@ impl Default for SessionState {
             attempts: 0,
             total_tokens: 0,
             total_cost_usd: 0.0,
+            budget_rounds: 0,
             completed: false,
             pr_url: None,
             last_output: String::new(),
@@ -55,6 +61,7 @@ impl Default for SessionState {
             in_review: false,
             handed_to_human: false,
             tool_runs: Default::default(),
+            claim_assignees: None,
         }
     }
 }
@@ -91,10 +98,12 @@ impl SessionState {
         self.total_turns_used = 0;
         self.total_tokens = 0;
         self.total_cost_usd = 0.0;
+        self.budget_rounds = 0;
         self.tool_runs.clear();
         self.attempts = 0;
         self.in_review = false;
         self.handed_to_human = false;
+        self.claim_assignees = None;
         self.note("Re-queued by a human — fresh budget");
     }
 

@@ -5,7 +5,7 @@
 //! exit and could stall). Every event counts as activity; a silent session is killed with
 //! its whole process tree. Usage limits of the subscription are detected with reset time.
 
-use crate::proc::{command, kill_tree, which};
+use crate::proc::{kill_tree, which};
 use crate::provider::ChildEnv;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -16,9 +16,18 @@ use std::time::{Duration, Instant};
 mod parse;
 pub use parse::{parse_events, usage_limit_reset, Outcome, Usage};
 
+/// Auto-compact window of agent sessions: Opus 5.5 compacts only near 967K tokens by default,
+/// and every tool call re-reads the whole context, so a smaller window caps what each call costs.
+pub const AUTOCOMPACT_TOKENS: u32 = 200_000;
+
+/// Inline ceiling for one shell command's output (Claude Code's default is 30 000 characters);
+/// longer output goes to a file with a short preview, so a test log is not re-read on every call.
+pub const BASH_OUTPUT_CHARS: &str = "12000";
+
 /// The commit-comment hook shipped with the agent (passed via `--settings`).
 pub const HOOK_SETTINGS: &str = include_str!("../assets/claude-settings.json");
 
+#[derive(Clone)]
 pub struct Session<'a> {
     pub prompt: String,
     pub cwd: PathBuf,
@@ -40,6 +49,10 @@ pub struct Session<'a> {
     /// sessions that start no builds or tests: a chat answer needs a few hundred MB, and
     /// killing it frees nothing worth having while Max waits for a reply.
     pub memory_guard: bool,
+    /// asked about once a second until the result is in; `Some(reason)` ends the session
+    /// with its process tree (e.g. a human took the issue over). Must be cheap — the
+    /// caller throttles any network check behind it.
+    pub stop: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
 }
 
 #[derive(Debug)]
@@ -54,6 +67,8 @@ pub enum Error {
     TimedOut(u64),
     /// free memory fell below the guard's floor (`crate::mem`) — killed with its children
     Memory(String),
+    /// the session's `stop` check fired — killed with its children
+    Stopped(String),
 }
 
 impl std::fmt::Display for Error {
@@ -65,6 +80,7 @@ impl std::fmt::Display for Error {
             Error::Crashed { code, stderr_tail } => write!(f, "Claude beendet ohne Ergebnis (Exit {code:?}): {stderr_tail}"),
             Error::TimedOut(s) => write!(f, "{TIMED_OUT_TEXT} ({s} s) — Claude wurde beendet"),
             Error::Memory(m) => write!(f, "{m} — Claude-Sitzung samt Builds/Tests beendet, damit das System nicht einfriert"),
+            Error::Stopped(reason) => write!(f, "{STOPPED_TEXT}: {reason}"),
         }
     }
 }
@@ -89,6 +105,7 @@ pub fn args(s: &Session) -> Vec<String> {
     }
     a.push("--max-turns".into());
     a.push(s.max_turns.to_string());
+    a.extend(["--autocompact".to_string(), AUTOCOMPACT_TOKENS.to_string()]);
     if !s.model.is_empty() {
         a.extend(["--model".to_string(), s.model.clone()]);
     }
@@ -113,6 +130,9 @@ fn is_result_event(line: &str) -> bool {
 /// Start of `Error::TimedOut`'s message (callers classify failures by it).
 pub const TIMED_OUT_TEXT: &str = "Zeitlimit der Sitzung überschritten";
 
+/// Start of `Error::Stopped`'s message, followed by `: <reason>` (callers classify by it).
+pub const STOPPED_TEXT: &str = "Sitzung von außen beendet";
+
 /// `true` once a session started at `started` has used up its `deadline`.
 pub fn over_deadline(started: Instant, deadline: Option<Duration>) -> bool {
     deadline.is_some_and(|d| started.elapsed() >= d)
@@ -120,8 +140,15 @@ pub fn over_deadline(started: Instant, deadline: Option<Duration>) -> bool {
 
 pub fn run(s: &Session) -> Result<Outcome, Error> {
     let cli = find_cli().ok_or(Error::NotInstalled)?;
-    let mut cmd = command(&cli);
-    cmd.args(args(s)).current_dir(&s.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    run_cli(s, cli, args(s), |line| vec![line.to_string()])
+}
+
+pub(crate) fn run_cli(s: &Session, cli: PathBuf, args: Vec<String>, mut normalize: impl FnMut(&str) -> Vec<String>) -> Result<Outcome, Error> {
+    // its tests may open windows: on Windows they go to the hidden desktop (`crate::desktop`)
+    let mut cmd = crate::desktop::command(&cli);
+    cmd.args(args).current_dir(&s.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // defaults a session's own env may override; no usage telemetry from the CodeGraph server
+    cmd.env("BASH_MAX_OUTPUT_LENGTH", BASH_OUTPUT_CHARS).env("CODEGRAPH_TELEMETRY", "0");
     s.env.apply(&mut cmd);
     cmd.env("GIT_TERMINAL_PROMPT", "0").env_remove("CLAUDE_CODE_ENTRYPOINT");
     // prompts call `lunima-team-agent chat …` by name (chat::CLI): a quoted absolute path
@@ -177,13 +204,15 @@ pub fn run(s: &Session) -> Result<Outcome, Error> {
         // short wait: the memory guard below has to react within about a second
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Line::Out(l)) => {
-                if let Some(f) = log.as_mut() {
-                    let _ = writeln!(f, "{l}");
+                for event in normalize(&l) {
+                    if let Some(f) = log.as_mut() {
+                        let _ = writeln!(f, "{event}");
+                    }
+                    if result_at.is_none() && is_result_event(&event) {
+                        result_at = Some(Instant::now());
+                    }
+                    lines.push(event);
                 }
-                if result_at.is_none() && is_result_event(&l) {
-                    result_at = Some(Instant::now());
-                }
-                lines.push(l);
                 last_activity = Instant::now();
             }
             Ok(Line::Done) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -218,6 +247,13 @@ pub fn run(s: &Session) -> Result<Outcome, Error> {
             let _ = child.wait();
             return Err(Error::TimedOut(s.deadline.map(|d| d.as_secs()).unwrap_or(0)));
         }
+        if result_at.is_none() {
+            if let Some(reason) = s.stop.and_then(|stop| stop()) {
+                kill_tree(&mut child);
+                let _ = child.wait();
+                return Err(Error::Stopped(reason));
+            }
+        }
     }
     let status = child.wait().map_err(|e| Error::Spawn(e.to_string()))?;
     let stderr_tail = stderr_reader.join().unwrap_or_default();
@@ -241,6 +277,36 @@ mod tests {
     }
 
     #[test]
+    fn stop_check_ends_a_running_session_with_its_reason() {
+        // a long-running stand-in for the CLI; the check fires on its first call
+        let (cli, args): (PathBuf, Vec<String>) = if cfg!(windows) {
+            ("ping".into(), vec!["-n".into(), "30".into(), "127.0.0.1".into()])
+        } else {
+            ("sleep".into(), vec!["30".into()])
+        };
+        let stop = || Some("the issue was closed".to_string());
+        let s = Session {
+            prompt: String::new(),
+            cwd: std::env::temp_dir(),
+            model: String::new(),
+            max_turns: 1,
+            env: ChildEnv::subscription(),
+            settings_file: None,
+            log_file: None,
+            inactivity: Duration::from_secs(60),
+            deadline: None,
+            on_tick: None,
+            tools: None,
+            memory_guard: false,
+            stop: Some(&stop),
+        };
+        let started = Instant::now();
+        let err = run_cli(&s, cli, args, |l| vec![l.to_string()]).unwrap_err().to_string();
+        assert!(started.elapsed() < Duration::from_secs(15), "killed at once, not after the 30 s run");
+        assert_eq!(err, format!("{STOPPED_TEXT}: the issue was closed"));
+    }
+
+    #[test]
     fn recognises_the_result_event() {
         assert!(is_result_event(r#"{"type":"result","subtype":"success","result":"x"}"#));
         assert!(!is_result_event(r#"{"type":"assistant","message":{"content":"result"}}"#));
@@ -261,10 +327,12 @@ mod tests {
             on_tick: None,
             tools: None,
             memory_guard: true,
+            stop: None,
         };
         let a = args(&s);
         assert_eq!(&a[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
         assert!(a.windows(2).any(|w| w == ["--max-turns", "150"]));
+        assert!(a.windows(2).any(|w| w == ["--autocompact", "200000"]), "context capped per request");
         assert!(a.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]));
         assert!(a.windows(2).any(|w| w == ["--settings", "hooks.json"]));
         assert!(!a.iter().any(|x| x == "x"), "prompt goes to stdin, not argv");
@@ -286,6 +354,7 @@ mod tests {
             on_tick: None,
             tools: Some(vec!["Read".into(), "Write".into(), "WebSearch".into()]),
             memory_guard: true,
+            stop: None,
         };
         let a = args(&s);
         assert!(!a.iter().any(|x| x == "--dangerously-skip-permissions"));
@@ -298,7 +367,8 @@ mod tests {
     #[test]
     fn hook_settings_are_valid_json_with_hooks() {
         let v: serde_json::Value = serde_json::from_str(HOOK_SETTINGS).unwrap();
-        assert!(v["hooks"]["PostToolUse"].is_array());
+        assert!(v["hooks"]["PreToolUse"].is_array(), "the bash guard stays");
+        assert!(v["hooks"].get("PostToolUse").is_none(), "no LLM hook per commit: the reviewer is the only code review");
     }
 }
 
@@ -325,6 +395,7 @@ mod live {
             on_tick: None,
             tools: None,
             memory_guard: true,
+            stop: None,
         };
         let o = run(&s).expect("session");
         println!("text={:?} turns={} tokens={} cost={} subtype={}", o.text, o.num_turns, o.usage.total(), o.cost_usd, o.subtype);

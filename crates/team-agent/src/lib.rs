@@ -2,6 +2,7 @@
 //! they use, and the daemon that runs them. `main.rs` is the command-line front end.
 
 pub mod agent_toml;
+pub mod bash_guard;
 pub mod chat;
 pub mod claim;
 pub mod coder;
@@ -17,6 +18,7 @@ pub mod po;
 pub mod pr_text;
 pub mod product_discovery;
 pub mod qa;
+pub mod repo_map;
 pub mod repos;
 pub mod review;
 pub mod role;
