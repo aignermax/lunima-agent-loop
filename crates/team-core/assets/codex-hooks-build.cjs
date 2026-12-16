@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { spawn, spawnSync } = require('node:child_process');
-const { codexCommand } = require('./codex-comment-hook.cjs');
+const { codexCommand } = require('./codex-command.cjs');
 
 async function inspect(overrides, cwd, home) {
   const [program, ...prefix] = codexCommand();
@@ -50,7 +50,6 @@ function entries(value) {
 
 async function main() {
   for (const [asset, event, timeout, status] of [
-    ['codex-comment-hook', 'PostToolUse', 300, 'Checking commit comments with Codex'],
     ['codex-ci-gate', 'PreToolUse', 30, 'Checking PR CI before merge'],
   ]) {
   const payload = zlib.gzipSync(fs.readFileSync(path.join(__dirname, `${asset}.cjs`))).toString('base64');
@@ -67,7 +66,7 @@ async function main() {
     console.log(JSON.stringify({ key: entry.key, hash: entry.currentHash, trust: 'trusted', commandBytes: command.length }));
     if (process.argv.includes('--write')) {
       fs.writeFileSync(path.join(__dirname, `${asset}.b64`), payload + '\n');
-      fs.writeFileSync(path.join(__dirname, asset === 'codex-comment-hook' ? 'codex-hook-trust.json' : 'codex-ci-gate-trust.json'), JSON.stringify({ hash: entry.currentHash }, null, 2) + '\n');
+      fs.writeFileSync(path.join(__dirname, 'codex-ci-gate-trust.json'), JSON.stringify({ hash: entry.currentHash }, null, 2) + '\n');
     }
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   }

@@ -57,7 +57,7 @@ Status: `open | testing | supported | weakened | dropped | superseded`
 
 ## H7: Educational photonics software
 - status: open
-- statement: Universities and learners need a NAND2TETRIS-style path into photonic computing; this is Lunima's most distinctive asset.
+- statement: Universities and learners need a hands-on path into linear, analog photonic circuits (from one component to a taped-out chip); this is Lunima's most distinctive asset.
 - riskiest assumption: educators adopt it in courses; learners are a sustainable user base.
 - evidence for:
 - evidence against:

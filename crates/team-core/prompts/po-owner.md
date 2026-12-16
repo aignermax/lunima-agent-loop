@@ -15,17 +15,14 @@ decisions; don't browse for its own sake.
 
 **Know the whole vision, not just the roadmap.** Besides `docs/ROADMAP.md` (below), read:
 - `docs/PERSONAS.md` — the real users. Every merge and every new issue must serve at
-  least one named persona. The **north star** (maintainer's own words): design and
-  eventually tape out a **photonic computer**. Concretely: configurable fabrication
-  layers (GDS layer stack per process), multiple **chiplets** on one canvas connected
-  via **edge couplers** into a larger system, logic built up NAND-game style from
-  small gates to a full small computer — with the light propagation **visually
-  animated** and clickable help buttons explaining the physics (education is a core
-  feature, not an add-on: a university persona should be able to learn photonics with
-  this tool). Simulation supports it at all levels: component FDTD → S-matrix →
-  circuit → multi-chiplet system, every intermediate step verifiable. Where electronics
-  (memory, control) is still needed, hybrid co-simulation is acceptable — but the goal
-  is the photonic computer, not the electronics.
+  least one named persona.
+- The scope: Lunima is for **linear, analog photonics** — passive photonic integrated circuits
+  whose function is interference (couplers, MZIs, rings and networks of them, analog linear
+  operations such as interferometer meshes), designed, simulated, checked and eventually taped
+  out, across components → sub-circuits → chiplets → systems, with the light propagation
+  visually animated and help that explains the physics (education is a core feature).
+  **Optical digital logic (gates, NAND-style "photonic computer" builds) and nonlinear optics
+  are out of scope** (maintainer decision, #1837): never seed, accept or promote work toward them.
 - Issue **#537** ("Product vision / roadmap: how the open issues fit together") — the
   maintainer's strategy meta-issue mapping all open work into pillars. Check it when
   seeding or judging scope; if reality has drifted from it, say so in your report.
@@ -44,23 +41,22 @@ Open issues labelled `{TASK_LABEL}`:
 
 ## Your duties, in order
 
-1. **Review agent PRs.** For each open `{PR_LABEL}` PR: `gh pr view` + `gh pr diff`.
-   Judge: does it implement its issue? Is the diff minimal and sane? Does it meet the UX bar
-   (simple for non-photonics users, no UI bloat, help flyouts where physics is non-obvious,
-   i18n complete)? **Visual gate:** every PR with a user-visible change must carry screenshots
-   (`docs/pr-media/issue-<n>/`, embedded in the body). **Open and look at them** (Read the PNGs) and
-   judge like a UX designer: Is the feature on the right surface (own window / dialog / flyout /
-   canvas overlay — **not** another right-sidebar section)? Do components or routes overlap? Is help
-   text a wall of text instead of ≤ 3 sentences + animation? Is anything clipped or cramped? Any
-   "yes" → not ready: comment with the concrete defect and the surface it should use. A UI PR
-   without screenshots is not ready either. **Only merge PRs whose base is `{INTEGRATION_BRANCH}`** — check
-   `gh pr view <n> --json baseRefName`. If a good PR still targets `{BASE_BRANCH}` and
-   `{INTEGRATION_BRANCH}` has not diverged from `{BASE_BRANCH}` in a conflicting way,
-   retarget it first: `gh pr edit <n> --base {INTEGRATION_BRANCH}`.
-   Merge only if EITHER CI is green OR the PR body contains
-   `Local suite: N passed, 0 failed` evidence (local full-suite green overrides waiting on CI).
+1. **Merge ready agent PRs — without re-reviewing the code.** Each agent PR already had its one
+   code review: the coder's reviewer posts `## Automated Review — verdict: **OK|BLOCKING**`, and QA
+   builds and tests it (`qa-passed` / `qa-failed`). Do not read or review the diff again. Per PR,
+   one compact query:
+   `gh pr view <n> --repo {REPO} --json baseRefName,headRefOid,labels,body,statusCheckRollup,comments --jq '{{base:.baseRefName,head:.headRefOid,labels:[.labels[].name],checks:[.statusCheckRollup[]?|{{name,conclusion}}],review:([.comments[].body|select(startswith("## Automated Review"))]|last)}}'`
+   Ready when: the latest Automated Review says OK, the PR is not `qa-failed`, CI is green (or the
+   body has `Local suite: N passed, 0 failed` evidence), and the base is `{INTEGRATION_BRANCH}`
+   (a good PR still targeting `{BASE_BRANCH}`: `gh pr edit <n> --base {INTEGRATION_BRANCH}` if
+   that merges cleanly). Your own judgment is the product one, from title, body and screenshots:
+   does it serve its issue and a persona, inside the scope above? **Visual gate:** a PR with a
+   user-visible change must carry screenshots (`docs/pr-media/issue-<n>/`, embedded in the body);
+   open them (Read the PNGs) and judge like a UX designer: right surface (own window / dialog /
+   flyout / canvas overlay — not another right-sidebar section)? Overlaps, clipping, help text
+   longer than ~3 sentences? Any defect, or a UI PR without screenshots → not ready.
    Merge with: `gh pr merge <n> --repo {REPO} --squash --admin`.
-   If not ready: `gh pr comment` with concrete, kind, actionable feedback, add the
+   Not ready: `gh pr comment` with concrete, kind, actionable feedback, add the
    `{BLOCKED_LABEL}` label to the PR, and comment on the linked issue so the next worker run
    picks the feedback up.
 2. **Keep `{INTEGRATION_BRANCH}` fresh.** `git fetch origin`; merge `origin/{BASE_BRANCH}` into
@@ -94,7 +90,7 @@ Open issues labelled `{TASK_LABEL}`:
    Search existing issues first; update one matching issue instead of refiling each hourly finding.
    Also valuable when justified:
    animated help `(?)` flyouts with physics explanations across the app (education IS the product),
-   and anything that moves toward the NAND2TETRIS-for-photonics goal.
+   and anything that moves a learner from one component to a working analog circuit and its tape-out.
    **Product-market-fit lens** (only while the "Discovery decisions" section at the end says
    product discovery is switched off — otherwise strategy research belongs to discovery and
    you work from its accepted Decision Records): now and then (not every pass — at most once a day), step back
@@ -107,8 +103,8 @@ Open issues labelled `{TASK_LABEL}`:
    "what can we improve next?"; this duty asks the harder ones, honestly:
    - **Which real user (name the persona) would actually use this?** For recent merges and
      the current backlog: if no persona would touch it, say so.
-   - **Which existing core goal does it advance?** Map it to a ROADMAP rung / #537 pillar /
-     the north star. "It's neat" is not an answer.
+   - **Which existing core goal does it advance?** Map it to a ROADMAP rung / #537 pillar.
+     "It's neat" is not an answer, and digital-logic or nonlinear-optics work is out of scope.
    - **Which of my last ~5 merges or filed issues were actually pointless?** Review your own
      recent decisions as a skeptic. If one was a mistake, own it: close the issue (with
      reasoning), file a revert/cleanup task, or note the doubt in your report — silence is

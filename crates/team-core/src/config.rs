@@ -151,15 +151,19 @@ pub struct Models {
     pub coder: String,
     /// complex issues and the claudeapi label
     pub premium: String,
+    /// the one code review per PR (runs the `code-review` skill): Sonnet is enough
     pub reviewer: String,
     pub reviewer_critical: String,
     pub product_owner: String,
+    /// answers in the team chat (every role)
+    pub chat: String,
 }
 
 impl Default for Models {
     fn default() -> Self {
         let opus = "claude-opus-5-5".to_string();
-        Self { coder: opus.clone(), premium: opus.clone(), reviewer: opus.clone(), reviewer_critical: opus.clone(), product_owner: opus }
+        let sonnet = "claude-sonnet-5-5".to_string();
+        Self { coder: opus.clone(), premium: opus.clone(), reviewer: sonnet.clone(), reviewer_critical: sonnet.clone(), product_owner: opus, chat: sonnet }
     }
 }
 
@@ -221,6 +225,8 @@ pub struct Budgets {
     pub max_review_rounds_complex: u32,
     pub max_qa_fix_rounds: u32,
     pub reviewer_max_turns: u32,
+    /// turns of a session that fixes named review findings (capped by the issue's own turns)
+    pub retry_max_turns: u32,
     pub pr_feedback_max_rounds: u32,
     pub pr_feedback_max_turns: u32,
     /// coder sessions per issue (continuations after max turns)
@@ -256,6 +262,7 @@ impl Default for Budgets {
             max_review_rounds_complex: 2,
             max_qa_fix_rounds: 2,
             reviewer_max_turns: 80,
+            retry_max_turns: 60,
             pr_feedback_max_rounds: 3,
             pr_feedback_max_turns: 120,
             max_sessions: 60,

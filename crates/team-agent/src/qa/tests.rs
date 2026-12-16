@@ -1,6 +1,5 @@
 use super::*;
 use crate::fake::{self, pr, FakeForge, FakeLlm};
-use crate::llm::LlmError;
 use std::path::Path;
 use std::sync::Arc;
 use team_core::git::run_git;
@@ -41,10 +40,6 @@ fn env(prs: &[(u64, &str, &[&str], Option<String>)], llm: FakeLlm) -> Env {
     let (forge, llm) = (Arc::new(forge), Arc::new(llm));
     let ctx = fake::ctx(tmp.path(), &origin, forge.clone(), llm.clone());
     Env { _tmp: tmp, forge, llm, ctx }
-}
-
-fn review_text(verdict: &str) -> String {
-    format!("=== REVIEW RESULT ===\nVERDICT: {verdict}\nSUMMARY: the summary line\n=== FINDINGS ===\n- [MAJOR] a finding\n=== END ===")
 }
 
 fn one(t: String) -> Vec<(u64, &'static str, &'static [&'static str], Option<String>)> {
@@ -105,58 +100,11 @@ fn qa_disabled_releases_without_verdict_and_next_pr_is_checked() {
 }
 
 #[test]
-fn review_disabled_never_calls_claude() {
-    let e = env(&one(toml("\"qa\"", "exit 0", "", false)), FakeLlm::new().reply(&review_text("OK"), None));
+fn qa_never_calls_an_llm_even_with_the_old_review_switch() {
+    let e = env(&one(toml("\"qa\"", "exit 0", "", true)), FakeLlm::new());
     Qa::default().cycle(&e.ctx).unwrap();
-    assert_eq!(e.llm.calls(), 0);
-}
-
-#[test]
-fn review_ok_passes_and_is_reported() {
-    let e = env(&one(toml("\"qa\"", "exit 0", "", true)), FakeLlm::new().reply(&review_text("OK"), None));
-    Qa::default().cycle(&e.ctx).unwrap();
-    assert_eq!(e.llm.calls(), 1);
-    let job = e.llm.jobs.lock().unwrap()[0].clone();
-    assert!(job.prompt.contains("main"), "base branch of the PR goes into the prompt");
-    assert_eq!(job.model, e.ctx.cfg.models.reviewer);
-    let c = &e.forge.comment_bodies(1)[0];
-    assert!(c.contains("Claude review: **OK**"));
+    assert_eq!(e.llm.calls(), 0, "the coder's reviewer is the only code review");
     assert_eq!(e.forge.labels(1), vec!["qa-passed"]);
-}
-
-#[test]
-fn review_blocking_fails_mechanically_green_pr() {
-    let e = env(&one(toml("\"qa\"", "exit 0", "", true)), FakeLlm::new().reply(&review_text("BLOCKING"), None));
-    Qa::default().cycle(&e.ctx).unwrap();
-    let c = &e.forge.comment_bodies(1)[0];
-    assert!(c.starts_with("[qa-agent] **FAILED**") && c.contains("BLOCKING") && c.contains("the summary line"));
-    assert_eq!(e.forge.labels(1), vec!["qa-failed"]);
-}
-
-#[test]
-fn mechanical_failure_skips_review() {
-    let e = env(&one(toml("\"qa\"", "exit 1", "", true)), FakeLlm::new().reply(&review_text("OK"), None));
-    Qa::default().cycle(&e.ctx).unwrap();
-    assert_eq!(e.llm.calls(), 0);
-}
-
-#[test]
-fn review_crash_blocks() {
-    let e = env(&one(toml("\"qa\"", "exit 0", "", true)), FakeLlm::new().then(|_| Err(LlmError::Failed("exploded".into()))));
-    Qa::default().cycle(&e.ctx).unwrap();
-    let c = &e.forge.comment_bodies(1)[0];
-    assert!(c.contains("QA review could not run: exploded"));
-    assert_eq!(e.forge.labels(1), vec!["qa-failed"]);
-}
-
-#[test]
-fn usage_limit_releases_the_claim_without_verdict() {
-    let until = chrono::Local::now() + chrono::Duration::hours(2);
-    let e = env(&one(toml("\"qa\"", "exit 0", "", true)), FakeLlm::new().then(move |_| Err(LlmError::UsageLimit(team_core::config::Backend::Claude, until))));
-    assert_eq!(Qa::default().cycle(&e.ctx), Err(RoleError::UsageLimit(team_core::config::Backend::Claude, until)));
-    assert!(e.forge.labels(1).is_empty());
-    assert!(e.forge.comment_bodies(1).is_empty());
-    assert!(claims::load(&e.ctx.paths.state()).is_empty());
 }
 
 #[test]

@@ -367,7 +367,8 @@ mod tests {
     #[test]
     fn hook_settings_are_valid_json_with_hooks() {
         let v: serde_json::Value = serde_json::from_str(HOOK_SETTINGS).unwrap();
-        assert!(v["hooks"]["PostToolUse"].is_array());
+        assert!(v["hooks"]["PreToolUse"].is_array(), "the bash guard stays");
+        assert!(v["hooks"].get("PostToolUse").is_none(), "no LLM hook per commit: the reviewer is the only code review");
     }
 }
 

@@ -16,6 +16,7 @@ pub struct ProjectBudgets {
     pub max_review_rounds_complex: Option<u32>,
     pub max_qa_fix_rounds: Option<u32>,
     pub reviewer_max_turns: Option<u32>,
+    pub retry_max_turns: Option<u32>,
     pub pr_feedback_max_rounds: Option<u32>,
     pub pr_feedback_max_turns: Option<u32>,
     pub max_sessions: Option<u32>,
@@ -48,6 +49,7 @@ impl ProjectBudgets {
                 .unwrap_or(base.max_review_rounds_complex),
             max_qa_fix_rounds: self.max_qa_fix_rounds.unwrap_or(base.max_qa_fix_rounds),
             reviewer_max_turns: self.reviewer_max_turns.unwrap_or(base.reviewer_max_turns),
+            retry_max_turns: self.retry_max_turns.unwrap_or(base.retry_max_turns),
             pr_feedback_max_rounds: self
                 .pr_feedback_max_rounds
                 .unwrap_or(base.pr_feedback_max_rounds),

@@ -10,7 +10,8 @@ Branch: {branch_name}{branch_note}
 ## Your Task
 
 Continue where you left off; `git status` and `git log` show what the earlier sessions did.
-1. Re-read `AGENTS.md` / `CLAUDE.md` for the build and test commands and the rules.
+1. The repository's guide (`AGENTS.md` / `CLAUDE.md`) is in your context: take the build and
+   test commands and the rules from it, do not read it again.
 2. Find your way with `codegraph_explore` instead of grep/sed in the shell; grep only literal
    text. If a codegraph tool reports "not initialized", use grep instead: do not ask anyone and do not build the index yourself.
 3. Build and run the tests of the area you changed; fix what fails. Never rerun the same

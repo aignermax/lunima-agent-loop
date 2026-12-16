@@ -1,10 +1,10 @@
 Implement issue #{issue_number}: {issue_title}
 {branch_note}
 
-## Read the repository's guide first
-Read `AGENTS.md` and `CLAUDE.md` (whichever exist) before anything else. They say how this
-repository is built and tested, its architecture rules, and what must never be touched (for example
-real hardware). They override the general advice below.
+## The repository's guide
+The repository's guide (`AGENTS.md` / `CLAUDE.md`) is already in your context: it says how the
+repository is built and tested, its architecture rules, and what must never be touched (for
+example real hardware). It overrides the general advice below; do not read it again.
 
 ## Issue type
 - **Investigate / test / verify** → tests only, no UI
@@ -32,7 +32,8 @@ initialized", use grep instead: do not ask anyone and do not build the index you
 {issue_body}
 
 ## Your task
-1. Read the guide, then locate the code with CodeGraph and find a similar feature to follow.
+1. Start from the repository map below (if present), locate the code with CodeGraph and find a
+   similar feature to follow.
 2. Implement the change, small and focused; touch only what the issue needs.
 3. Build and run the relevant tests; fix what fails.
 4. Before the final commit, review your own diff: correctness, edge cases, and whether the

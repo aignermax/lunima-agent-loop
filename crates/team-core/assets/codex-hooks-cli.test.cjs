@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
-const { codexCommand } = require('./codex-comment-hook.cjs');
+const { codexCommand } = require('./codex-command.cjs');
 
 function run(program, args, options) {
   return new Promise((resolve, reject) => {
@@ -20,7 +20,7 @@ function run(program, args, options) {
   });
 }
 
-for (const gate of [false, true]) {
+for (const gate of [true]) {
 test(`native CLI ${gate ? 'blocks a merge before execution' : 'returns commit review failure feedback'}`, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lunima-codex-cli-'));
   const requests = [];

@@ -99,8 +99,9 @@ pub fn customer_context(ctx: &Ctx) -> String {
              \"goal\":\"<user outcome affected by this PR>\",\"success\":\"<observable outcome>\"}}]}}. \
              Choose the appropriate existing persona, unique goal IDs and outcome-based tasks without click recipes. \
              Read `{}`, docs/ROADMAP.md, docs/PERSONAS.md and issue #537 first. \
-             In each goal/success explain its connection to the current roadmap rung: education-first NAND2TETRIS \
-             for photonics, composing gates into systems, watch it compute, and an honest path to fabrication. \
+             In each goal/success explain its connection to the current roadmap rung: education-first linear, \
+             analog photonics, composing components into circuits and chiplet systems, watching the light, \
+             and an honest path to fabrication; digital logic and nonlinear optics are out of scope. \
              Use the latest North star rather than superseded single-chip restrictions; report source conflicts. \
              Check the customer's initial strategy restatement in its transcript; misunderstanding requires new goals and a retest. \
              Do not demand future rungs or treat simulation, DRC-lite or GDS export as foundry sign-off. \

@@ -55,7 +55,7 @@ pub fn session(ctx: &Ctx, repo: &str, issue: &Issue, state: &SessionState) -> Re
 }
 
 /// Retry after a BLOCKING test gate / review.
-pub fn retry(ctx: &Ctx, issue: &Issue, branch: &str, blocking: &Verdict) -> Result<String, String> {
+pub fn retry(ctx: &Ctx, issue: &Issue, branch: &str, blocking: &Verdict, diff_stat: &str) -> Result<String, String> {
     let mut v: HashMap<&str, String> = HashMap::new();
     ctx.tools.insert(&mut v);
     v.insert("issue_number", issue.number.to_string());
@@ -65,11 +65,12 @@ pub fn retry(ctx: &Ctx, issue: &Issue, branch: &str, blocking: &Verdict) -> Resu
     let findings = blocking.findings_text();
     v.insert("findings_text", if findings.is_empty() { "(no specific findings; verdict was BLOCKING — see summary)".into() } else { findings });
     v.insert("branch", branch.to_string());
+    v.insert("diff_stat", diff_stat.to_string());
     ctx.render("coder-retry", &v)
 }
 
 /// The reviewer's prompt (diff against the PR's real base).
-pub fn reviewer(ctx: &Ctx, issue: &Issue, pr: u64, branch: &str, base: &str) -> Result<String, String> {
+pub fn reviewer(ctx: &Ctx, issue: &Issue, pr: u64, branch: &str, base: &str, diff_stat: &str) -> Result<String, String> {
     let mut v: HashMap<&str, String> = HashMap::new();
     ctx.tools.insert(&mut v);
     v.insert("pr_number", pr.to_string());
@@ -78,5 +79,31 @@ pub fn reviewer(ctx: &Ctx, issue: &Issue, pr: u64, branch: &str, base: &str) -> 
     v.insert("issue_body", body(issue));
     v.insert("branch", branch.to_string());
     v.insert("base_branch", base.to_string());
+    v.insert("diff_stat", diff_stat.to_string());
+    v.insert("review_effort", review_effort(ctx, issue).into());
     ctx.render("reviewer", &v)
 }
+
+/// Effort of the `code-review` skill: few high-confidence findings for ordinary issues, a
+/// deeper pass for complex or critical ones.
+pub fn review_effort(ctx: &Ctx, issue: &Issue) -> &'static str {
+    if is_complex(ctx, issue) || issue.has_label(&ctx.cfg.labels.critical) { "medium" } else { "low" }
+}
+
+/// What the branch changes against `base` (`git diff --stat`), at most [`DIFF_STAT_LINES`]
+/// lines: the reviewer and the retry start from it instead of reading the whole diff.
+pub fn diff_stat(wt: &std::path::Path, base: &str) -> String {
+    let text = team_core::git::run_git(Some(wt), &["diff", "--stat=120", &format!("origin/{base}...HEAD")], false).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return "(no diff against the base branch found)".into();
+    }
+    if lines.len() <= DIFF_STAT_LINES {
+        return lines.join("\n");
+    }
+    let mut out = lines[..DIFF_STAT_LINES - 1].join("\n");
+    out.push_str(&format!("\n… {} more files\n{}", lines.len() - DIFF_STAT_LINES, lines[lines.len() - 1]));
+    out
+}
+
+pub const DIFF_STAT_LINES: usize = 60;

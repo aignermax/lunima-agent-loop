@@ -41,7 +41,6 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("coder-continuation", "Coder", "Arbeit fortsetzen"),
     ("coder-retry", "Coder", "Review-Befunde einarbeiten"),
     ("reviewer", "Reviewer", "PR prüfen"),
-    ("qa-review", "QA-Tester", "QA-Review"),
     ("qa-fix", "QA-Tester", "QA-Fehler beheben"),
     ("pr-feedback", "PR-Feedback", "Kommentar umsetzen"),
 ];
