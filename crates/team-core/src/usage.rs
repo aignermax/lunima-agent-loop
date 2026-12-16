@@ -67,8 +67,13 @@ pub fn load(state_dir: &Path) -> BTreeMap<String, Limits> {
 /// Records what a finished session's log reports (nothing when it reports nothing).
 pub fn observe(state_dir: &Path, backend_key: &str, log: &Path) {
     let now = chrono::Utc::now().timestamp();
-    let Some(limits) = last_in_log(log, now) else { return };
+    let Some(mut limits) = last_in_log(log, now) else { return };
     let mut all = load(state_dir);
+    // an event that names only one window keeps the other one's last report
+    if let Some(old) = all.get(backend_key) {
+        limits.five_hour = limits.five_hour.or(old.five_hour);
+        limits.seven_day = limits.seven_day.or(old.seven_day);
+    }
     all.insert(backend_key.to_string(), limits);
     if let Ok(text) = serde_json::to_string_pretty(&all) {
         let _ = crate::state::write_atomic(&state_dir.join(LIMITS_FILE), text.as_bytes());

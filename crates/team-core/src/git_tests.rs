@@ -105,14 +105,15 @@ fn idle_clean_worktrees_are_found_busy_or_changed_ones_are_not() {
     let (tmp, c) = setup();
     let root = tmp.path().join("wt");
     let idle = c.worktree(&root.join("idle"), "agent/issue-1", "dev").unwrap();
-    std::fs::write(idle.join("stray.log"), "untracked debris").unwrap();
+    let untracked = c.worktree(&root.join("untracked"), "agent/issue-4", "dev").unwrap();
+    std::fs::write(untracked.join("new.rs"), "never committed").unwrap();
     let changed = c.worktree(&root.join("changed"), "agent/issue-2", "dev").unwrap();
     std::fs::write(changed.join("a.txt"), "edited, not committed").unwrap();
     let outside = c.worktree(&tmp.path().join("elsewhere"), "agent/issue-3", "dev").unwrap();
     let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     let found = c.idle_worktrees(&root, future);
     let names: Vec<_> = found.iter().map(|(p, b)| (p.file_name().unwrap().to_string_lossy().to_string(), b.clone())).collect();
-    assert_eq!(names, vec![("idle".to_string(), "agent/issue-1".to_string())], "only below root, and a tracked change keeps a worktree");
+    assert_eq!(names, vec![("idle".to_string(), "agent/issue-1".to_string())], "only below root; a change or a new file keeps a worktree");
     assert!(c.idle_worktrees(&root, std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).is_empty(), "used within the hour: kept");
     c.remove_worktree(&found[0].0).unwrap();
     assert!(!idle.exists());

@@ -29,12 +29,15 @@ pub struct PoState {
     pub fingerprint_at: Option<String>,
     /// merge-only passes today (`merge_passes_per_day`)
     pub merge_runs_today: u32,
-    /// PR heads (`number@sha`) a merge pass already checked, newest last
+    /// PR heads a merge pass already checked, as `number@sha|unix seconds`, newest last
     pub merge_checked: Vec<String>,
 }
 
 /// How many checked PR heads the state keeps.
 const MERGE_CHECKED_KEEP: usize = 200;
+/// A checked head that is still open gets another merge check after this long: CI may have
+/// been running, or the pass merged nothing for a reason that went away.
+pub const MERGE_RECHECK_SECS: i64 = 90 * 60;
 
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
@@ -99,14 +102,28 @@ impl PoState {
         hours > 0 && self.fingerprint.as_deref() == Some(fingerprint) && now - at < chrono::Duration::hours(hours as i64)
     }
 
-    pub fn merge_checked(&mut self, keys: impl IntoIterator<Item = String>) {
+    /// Marks PR heads as checked at `now` (Unix seconds).
+    pub fn merge_checked(&mut self, keys: impl IntoIterator<Item = String>, now: i64) {
         for key in keys {
-            if !self.merge_checked.contains(&key) {
-                self.merge_checked.push(key);
-            }
+            self.merge_checked.retain(|e| e.split('|').next() != Some(key.as_str()));
+            self.merge_checked.push(format!("{key}|{now}"));
         }
         let excess = self.merge_checked.len().saturating_sub(MERGE_CHECKED_KEEP);
         self.merge_checked.drain(..excess);
+    }
+
+    /// Heads checked within the last [`MERGE_RECHECK_SECS`]; older entries (and entries of
+    /// older versions without a time) count as unchecked.
+    pub fn recently_checked(&self, now: i64) -> Vec<String> {
+        self.merge_checked.iter().filter_map(|e| {
+            let (key, at) = e.split_once('|')?;
+            (now - at.parse::<i64>().ok()? < MERGE_RECHECK_SECS).then(|| key.to_string())
+        }).collect()
+    }
+
+    /// Gives keys back after a merge check that did not get to look at them.
+    pub fn uncheck(&mut self, keys: &[String]) {
+        self.merge_checked.retain(|e| !keys.iter().any(|k| e.split('|').next() == Some(k.as_str())));
     }
 
     /// Records an outcome without a pass (skipped, waiting for another machine …).
@@ -160,10 +177,15 @@ mod tests {
     #[test]
     fn checked_heads_are_kept_once_and_bounded() {
         let mut s = PoState::default();
-        s.merge_checked(["1@a".to_string(), "1@a".to_string()]);
-        assert_eq!(s.merge_checked, vec!["1@a"]);
-        s.merge_checked((0..MERGE_CHECKED_KEEP + 5).map(|i| format!("{i}@x")));
+        s.merge_checked(["1@a".to_string(), "1@a".to_string()], 100);
+        assert_eq!(s.recently_checked(100), vec!["1@a"]);
+        assert!(s.recently_checked(100 + MERGE_RECHECK_SECS).is_empty(), "checked long ago: check again");
+        s.merge_checked.push("2@b".into());
+        assert_eq!(s.recently_checked(100), vec!["1@a"], "an entry without a time counts as unchecked");
+        s.uncheck(&["1@a".to_string()]);
+        assert!(s.recently_checked(100).is_empty());
+        s.merge_checked((0..MERGE_CHECKED_KEEP + 5).map(|i| format!("{i}@x")), 100);
         assert_eq!(s.merge_checked.len(), MERGE_CHECKED_KEEP);
-        assert!(!s.merge_checked.contains(&"1@a".to_string()), "oldest dropped first");
+        assert!(!s.merge_checked.iter().any(|e| e.starts_with("0@x|")), "oldest dropped first");
     }
 }

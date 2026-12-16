@@ -161,12 +161,12 @@ impl RepoClone {
         g(&["clean", "-fdq"]).map(|_| ())
     }
 
-    /// Removes a worktree (Windows: clears read-only files git leaves under .git/objects).
     /// Worktrees of this clone below `root` that nobody touched since `idle_since` (their
     /// index: every git command in them updates it) and that hold no uncommitted change to a
     /// tracked file, as (path, branch). The agent commits everything it keeps after each
     /// session, so what is left in an idle worktree is debris of a crash or a closed PR; the
-    /// local branch survives the worktree, and `worktree` builds it again from there.
+    /// local branch survives the worktree, and `worktree` builds it again from there. A new
+    /// file that was never committed keeps the worktree too (ignored build output does not).
     pub fn idle_worktrees(&self, root: &Path, idle_since: std::time::SystemTime) -> Vec<(PathBuf, String)> {
         let Ok(list) = self.git(&["worktree", "list", "--porcelain"]) else { return Vec::new() };
         let Ok(root) = std::fs::canonicalize(root) else { return Vec::new() };
@@ -181,7 +181,7 @@ impl RepoClone {
             if last_used(&path).is_some_and(|t| t > idle_since) {
                 continue;
             }
-            let clean = run_git(Some(&path), &["status", "--porcelain", "--untracked-files=no"], false).is_ok_and(|s| s.trim().is_empty());
+            let clean = run_git(Some(&path), &["status", "--porcelain"], false).is_ok_and(|s| s.trim().is_empty());
             if clean {
                 out.push((path, branch));
             }
@@ -189,6 +189,7 @@ impl RepoClone {
         out
     }
 
+    /// Removes a worktree (Windows: clears read-only files git leaves under .git/objects).
     pub fn remove_worktree(&self, path: &Path) -> Result<(), String> {
         if !path.exists() {
             return Ok(());

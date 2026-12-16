@@ -57,7 +57,7 @@ impl ProductOwner {
         self.last_merge_check = Some(Instant::now());
         let forge = (ctx.forge)(&po.repo);
         let prs: Vec<_> = forge.open_prs()?.into_iter().filter(|p| p.has_label(&ctx.cfg.labels.pr)).collect();
-        let ready = change::ready_for_merge(&prs, &ctx.cfg.labels.qa_passed, &ctx.cfg.labels.needs_human, &st.merge_checked);
+        let ready = change::ready_for_merge(&prs, &ctx.cfg.labels.qa_passed, &ctx.cfg.labels.needs_human, &st.recently_checked(chrono::Utc::now().timestamp()));
         if ready.is_empty() {
             return Ok(None);
         }
@@ -67,7 +67,7 @@ impl ProductOwner {
         let keys: Vec<String> = ready.iter().map(|p| change::head_key(p)).collect();
         let state_dir = ctx.paths.state();
         let next = st.next_due.as_deref().and_then(team_core::state::parse_time);
-        st.merge_checked(keys.clone());
+        st.merge_checked(keys.clone(), chrono::Utc::now().timestamp());
         st.merge_runs_today += 1;
         st.result("running", &format!("Merge-Check nach QA: {}", ready.iter().map(|p| format!("#{}", p.number)).collect::<Vec<_>>().join(", ")), next);
         st.save(&state_dir);
@@ -76,13 +76,20 @@ impl ProductOwner {
         let outcome = pass::run_merge(ctx, &ready);
         let _ = forge.unlock(RUN_LOCK);
         let give_back = |st: &mut PoState| {
-            st.merge_checked.retain(|k| !keys.contains(k));
+            st.uncheck(&keys);
             st.merge_runs_today = st.merge_runs_today.saturating_sub(1);
         };
+        // a check that did not finish hands its heads back: the next merge check takes them
         match outcome {
             Ok(Ended::Ok(note)) => st.result("ok", &format!("Merge-Check: {note}"), next),
-            Ok(Ended::Timeout(note)) => st.result("timeout", &note, next),
-            Ok(Ended::Error(note)) => st.result("error", &note, next),
+            Ok(Ended::Timeout(note)) => {
+                st.uncheck(&keys);
+                st.result("timeout", &note, next)
+            }
+            Ok(Ended::Error(note)) => {
+                give_back(st);
+                st.result("error", &note, next)
+            }
             Err(RoleError::UsageLimit(backend, t)) => {
                 give_back(st);
                 st.result("usage-limit", "Nutzungslimit erreicht — Merge-Check folgt danach", next);
@@ -95,7 +102,10 @@ impl ProductOwner {
                 st.save(&state_dir);
                 return Err(RoleError::Unavailable(e));
             }
-            Err(RoleError::Failed(e)) => st.result("error", &e, next),
+            Err(RoleError::Failed(e)) => {
+                give_back(st);
+                st.result("error", &e, next)
+            }
         }
         st.save(&state_dir);
         Ok(Some(true))
@@ -186,7 +196,7 @@ impl Role for ProductOwner {
                 if let Ok((prs, issues)) = pass::backlog(ctx, forge.as_ref()) {
                     st.remember_backlog(change::fingerprint(&prs, &issues), Local::now());
                     // PRs this pass judged need no merge-only pass for the same head
-                    st.merge_checked(prs.iter().filter(|p| p.has_label(&ctx.cfg.labels.qa_passed)).map(change::head_key));
+                    st.merge_checked(prs.iter().filter(|p| p.has_label(&ctx.cfg.labels.qa_passed)).map(change::head_key), chrono::Utc::now().timestamp());
                 }
                 Self::finish(ctx, &mut st, "ok", &note, next)
             }
