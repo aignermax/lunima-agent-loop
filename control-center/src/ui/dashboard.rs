@@ -35,7 +35,7 @@ fn tile(ui: &mut Ui, value: &str, caption: &str, sub: &str) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(value).size(22.0).color(theme::TEXT));
         ui.label(RichText::new(caption).size(12.0));
-        ui.label(RichText::new(sub).size(10.5).color(MUTED));
+        ui.label(RichText::new(sub).size(11.0).color(MUTED));
     });
 }
 
@@ -126,7 +126,7 @@ fn chart_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(title).size(12.0));
-        ui.label(RichText::new(format!("Letzte {DAYS} Tage")).size(10.0).color(MUTED));
+        ui.label(RichText::new(format!("Letzte {DAYS} Tage")).size(11.0).color(MUTED));
         ui.add_space(6.0);
         add(ui);
     });
@@ -193,7 +193,7 @@ fn agent_card(ui: &mut Ui, s: &Snapshot, role: &str, now: DateTime<Local>) {
             dot(ui, color, 3.5);
             ui.label(RichText::new(role_label(role)).size(12.5).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(state).size(10.5).color(color));
+                ui.label(RichText::new(state).size(11.0).color(color));
             });
         });
         let doing = match paused {
@@ -205,9 +205,9 @@ fn agent_card(ui: &mut Ui, s: &Snapshot, role: &str, now: DateTime<Local>) {
         let week = s.usage.as_ref().and_then(|r| r.roles.get(role).map(|slots| (slots[1].tokens(), r.busy_ms.get(role).copied().unwrap_or(0))));
         let usage = week.map(|(t, ms)| format!("{} Tokens · {} aktiv (7 T.)", short(t), hours(ms))).unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(usage).size(10.5).color(MUTED));
+            ui.label(RichText::new(usage).size(11.0).color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(since).size(10.5).color(MUTED));
+                ui.label(RichText::new(since).size(11.0).color(MUTED));
             });
         });
     });
@@ -252,7 +252,7 @@ pub fn recent_tasks(ui: &mut Ui, s: &Snapshot) {
                 let repo = e.repository.rsplit('/').next().unwrap_or("").to_string();
                 let meta = format!("{repo} #{} · {} · {}", e.number, e.duration_sec.map(|d| hours(d as u64 * 1000)).unwrap_or_default(), age);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(meta).size(10.5).color(MUTED));
+                    ui.label(RichText::new(meta).size(11.0).color(MUTED));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let title = RichText::new(&e.title).size(11.5);
                         match &e.pr_url {

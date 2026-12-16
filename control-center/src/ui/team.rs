@@ -254,7 +254,7 @@ fn bubble(ui: &mut Ui, m: &Message, role: &str) {
         egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_max_width(max);
             ui.vertical(|ui| {
-                ui.label(RichText::new(format!("{who}{tag} · {time}")).size(10.5).color(who_color));
+                ui.label(RichText::new(format!("{who}{tag} · {time}")).size(11.0).color(who_color));
                 if let Some(url) = super::message_text::show(ui, &m.text) { crate::sys::open(&url); }
             });
         });

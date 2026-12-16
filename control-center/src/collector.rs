@@ -25,7 +25,8 @@ mod tests;
 const FAST: Duration = Duration::from_secs(5);
 const SLOW: Duration = Duration::from_secs(90);
 const PASSES_SHOWN: usize = 40;
-const HISTORY_SHOWN: usize = 60;
+/// enough for 14 days of finished issues on the dashboard
+const HISTORY_SHOWN: usize = 500;
 const TOML_REFRESH: Duration = Duration::from_secs(600);
 const CHAT_SHOWN: usize = 60;
 

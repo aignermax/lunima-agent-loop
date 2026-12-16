@@ -68,7 +68,7 @@ impl RulesPage {
                 }
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("• = eigene Fassung aktiv").color(MUTED).size(10.5));
+            ui.label(RichText::new("• = eigene Fassung aktiv").color(MUTED).size(11.0));
         });
     }
 
@@ -125,7 +125,7 @@ fn toolbar(ui: &mut Ui, doc: &PromptDoc, b: &mut Buffer, builtin: &str, handle: 
             ui.label(RichText::new("• ungespeichert").color(theme::WARN));
         }
     });
-    ui.label(RichText::new(doc.override_path.display().to_string()).color(MUTED).size(10.5));
+    ui.label(RichText::new(doc.override_path.display().to_string()).color(MUTED).size(11.0));
 }
 
 /// Placeholders of the built-in; unknown ones in the edited text (Python `str.format`

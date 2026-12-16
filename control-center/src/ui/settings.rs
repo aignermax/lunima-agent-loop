@@ -70,7 +70,7 @@ impl SettingsPage {
                         ui.vertical(|ui| {
                             ui.label(spec.label);
                             if !spec.help.is_empty() {
-                                ui.label(RichText::new(spec.help).color(MUTED).size(10.5));
+                                ui.label(RichText::new(spec.help).color(MUTED).size(11.0));
                             }
                         });
                         let saved = settings_model::get(cfg, spec.path);

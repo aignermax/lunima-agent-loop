@@ -150,9 +150,9 @@ impl App {
 
 fn footer(ui: &mut egui::Ui, s: &Snapshot, handle: &Handle) {
     let now = Local::now();
-    ui.label(RichText::new(format!("Dateien {}", relative(s.refreshed, now))).size(10.5).color(MUTED));
+    ui.label(RichText::new(format!("Dateien {}", relative(s.refreshed, now))).size(11.0).color(MUTED));
     let slow = s.slow_refreshed.map(|t| relative(t, now)).unwrap_or_else(|| "läuft …".into());
-    ui.label(RichText::new(format!("GitHub & Werkzeuge {slow}")).size(10.5).color(MUTED));
+    ui.label(RichText::new(format!("GitHub & Werkzeuge {slow}")).size(11.0).color(MUTED));
     if ui.small_button("⟳ Jetzt prüfen").clicked() {
         handle.send(Action::RefreshAll);
     }

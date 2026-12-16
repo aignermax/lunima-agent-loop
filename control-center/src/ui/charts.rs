@@ -57,7 +57,7 @@ fn axis(ui: &mut Ui, days: &[NaiveDate]) {
     let mid = days[days.len() / 2];
     ui.horizontal(|ui| {
         let w = ui.available_width();
-        let label = |d: &NaiveDate| RichText::new(d.format("%d.%m.").to_string()).size(10.0).color(MUTED);
+        let label = |d: &NaiveDate| RichText::new(d.format("%d.%m.").to_string()).size(11.0).color(MUTED);
         ui.label(label(first));
         ui.add_space((w / 2.0 - 56.0).max(0.0));
         ui.label(label(&mid));
@@ -72,7 +72,7 @@ pub fn legend(ui: &mut Ui, series: &[Series]) {
         ui.spacing_mut().item_spacing.x = 4.0;
         for s in series {
             super::widgets::dot(ui, s.color, 3.0);
-            ui.label(RichText::new(s.label).size(10.5).color(MUTED));
+            ui.label(RichText::new(s.label).size(11.0).color(MUTED));
             ui.add_space(6.0);
         }
     });

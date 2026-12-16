@@ -244,7 +244,8 @@ pub fn sample(role: &str, path: &Path) -> Option<Sample> {
     // Codex reports no duration: from the start in the file name to the log's last write
     let duration_ms = v.get("duration_ms").and_then(|x| x.as_u64()).or_else(|| written_for(path, modified)).unwrap_or(0);
     let Some(u) = v.get("usage") else {
-        return Some(Sample { role: role.to_string(), kind, day, totals: Totals { sessions: 1, ..Default::default() }, outcome, duration_ms });
+        // e.g. Codex's error result: a run for the dashboard, not a token session
+        return Some(Sample { role: role.to_string(), kind, day, totals: Totals::default(), outcome, duration_ms });
     };
     let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
     let totals = Totals {
@@ -299,7 +300,9 @@ impl ReportCache {
                 let size = meta.as_ref().map_or(0, |m| m.len());
                 let modified = meta.and_then(|m| m.modified().ok());
                 live.insert(path.clone());
-                let fresh = self.seen.get(&path).is_some_and(|(s, m, _)| *s == size && *m == modified);
+                // a log without a result is looked at again once it is old enough to count as aborted
+                let now_stale = modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= STALE_AFTER);
+                let fresh = self.seen.get(&path).is_some_and(|(s, m, cached)| *s == size && *m == modified && (cached.is_some() || !now_stale));
                 if !fresh {
                     let s = sample(&role, &path);
                     self.seen.insert(path, (size, modified, s));
@@ -389,6 +392,9 @@ mod tests {
         };
         let ok = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":5000,"usage":{"input_tokens":1}}"#;
         let err = r#"{"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":1}}"#;
+        let codex_err = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+        let s = sample("qa", &log("2026-12-16_090000_qa.jsonl", codex_err)).unwrap();
+        assert_eq!((s.outcome, s.totals.sessions), (RunOutcome::Failed, 0), "a result without usage is a failed run, not a token session");
         let s = sample("coder", &log("2026-12-16_090000_coder_o_r_issue-1.jsonl", ok)).unwrap();
         assert_eq!((s.outcome, s.duration_ms), (RunOutcome::Succeeded, 5000));
         assert_eq!(sample("coder", &log("2026-12-16_090000_coder_o_r_retry-1.jsonl", ok)).unwrap().outcome, RunOutcome::Recovered);
@@ -441,6 +447,12 @@ mod tests {
         assert_eq!(r.kinds["coder/review"].input, 50);
         assert_eq!(r.days["2026-12-16"], 1110);
         assert_eq!(r.runs["2026-12-16"], [1, 0, 0, 0], "the running retry is not counted yet");
+        let silent = t.path().join("coder").join("2026-12-16_100000_coder_o_r_retry-1.jsonl");
+        let old = std::time::SystemTime::now() - STALE_AFTER - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&silent).unwrap().set_modified(old).unwrap();
+        let r = cache.report(t.path(), today);
+        assert_eq!(r.runs["2026-12-16"], [1, 0, 0, 1], "the cached unfinished log counts as aborted once it is stale");
+        assert_eq!(r.roles["coder"][0].sessions, 1, "an aborted run is no token session");
         write("coder", "2026-12-16_090000_coder_o_r_issue-1.jsonl", 200, 1.5);
         assert_eq!(cache.report(t.path(), today).roles["coder"][0].input, 200, "a changed log is read again");
     }
