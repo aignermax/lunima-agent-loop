@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, s: &Snapshot) {
         for h in history {
             ui.horizontal(|ui| {
                 let when = parse_time(&h.timestamp).map(|t| format!("{} · {}", t.format("%d.%m. %H:%M"), relative(t, now))).unwrap_or_else(|| h.timestamp.clone());
-                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(when).color(MUTED).size(12.5)));
+                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(when).color(MUTED).size(11.5)));
                 if h.completed {
                     pill(ui, "PR erstellt", theme::OK);
                 } else {
@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, s: &Snapshot) {
                         Some(h.repository.rsplit('/').next().unwrap_or("").to_string()),
                         h.machine.clone(),
                     ];
-                    ui.label(RichText::new(meta.into_iter().flatten().collect::<Vec<_>>().join(" · ")).color(MUTED).size(12.0));
+                    ui.label(RichText::new(meta.into_iter().flatten().collect::<Vec<_>>().join(" · ")).color(MUTED).size(11.0));
                     if let Some(url) = &h.pr_url {
                         link(ui, "PR", url);
                     }

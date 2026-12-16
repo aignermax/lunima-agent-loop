@@ -1,7 +1,9 @@
 //! The window: sidebar navigation, pages, toasts.
 
 pub mod activity;
+pub mod charts;
 pub mod coder_history;
+pub mod dashboard;
 pub mod discovery;
 pub mod github;
 pub mod logs;

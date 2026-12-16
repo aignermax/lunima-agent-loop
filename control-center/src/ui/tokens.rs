@@ -47,7 +47,7 @@ fn limits(ui: &mut Ui, s: &Snapshot) {
         window_row(ui, "7 Tage", l.seven_day, now, plan);
         ui.add_space(4.0);
         let pacing = pacing_text(l, now, enabled, reserve);
-        ui.label(RichText::new(pacing).color(MUTED).size(12.5));
+        ui.label(RichText::new(pacing).color(MUTED).size(11.5));
     });
 }
 
@@ -105,7 +105,7 @@ fn roles(ui: &mut Ui, r: &Report) {
         rows.sort_by_key(|(_, slots)| std::cmp::Reverse(slots[1].tokens()));
         egui::Grid::new("token-roles").num_columns(6).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
             for h in ["Rolle", "Heute", "7 Tage", "28 Tage", "Ø pro Sitzung", "Ausgabe (7 T.)"] {
-                ui.label(RichText::new(h).color(MUTED).size(12.0));
+                ui.label(RichText::new(h).color(MUTED).size(11.0));
             }
             ui.end_row();
             for (role, slots) in rows {

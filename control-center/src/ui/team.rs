@@ -39,8 +39,8 @@ fn role_card(ui: &mut Ui, level: Level, name: &str, place: &str, status: &str, r
     card(ui, None, |ui| {
         ui.horizontal(|ui| {
             level_dot(ui, level, 6.0);
-            ui.label(RichText::new(name).size(17.0).strong());
-            ui.label(RichText::new(place).color(MUTED).size(12.0));
+            ui.label(RichText::new(name).size(14.0).strong());
+            ui.label(RichText::new(place).color(MUTED).size(11.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
         });
         ui.add(egui::Label::new(RichText::new(status).color(theme::level_color(level))).wrap());
@@ -51,8 +51,8 @@ fn role_card(ui: &mut Ui, level: Level, name: &str, place: &str, status: &str, r
 
 fn model_row(ui: &mut Ui, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(MUTED).size(12.5));
-        ui.label(RichText::new(if value.is_empty() { "CLI-Standard" } else { value }).monospace().size(12.5));
+        ui.label(RichText::new(label).color(MUTED).size(11.5));
+        ui.label(RichText::new(if value.is_empty() { "CLI-Standard" } else { value }).monospace().size(11.5));
     });
 }
 
@@ -79,7 +79,7 @@ fn pipeline(ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         for (i, (step, color)) in [("Product Owner plant", theme::ACCENT), ("Coder baut (+ Reviewer, Test-Gate)", theme::INFO), ("QA-Tester prüft", theme::WARN), ("PO reviewt & merged", theme::OK)].into_iter().enumerate() {
             if i > 0 {
-                ui.label(RichText::new("›").size(18.0).color(MUTED));
+                ui.label(RichText::new("›").size(15.0).color(MUTED));
             }
             pill(ui, step, color);
         }
@@ -148,7 +148,7 @@ impl TeamPage {
                 handle.send(Action::SetSetting(format!("roles.{}", role.replace('-', "_")), on.to_string()));
                 clicked = Some(on);
             }
-            ui.label(RichText::new(if enabled { "an" } else { "aus" }).color(MUTED).size(12.5));
+            ui.label(RichText::new(if enabled { "an" } else { "aus" }).color(MUTED).size(11.5));
             if enabled && s.agent_running {
                 if paused {
                     if ui.small_button("▶ Fortsetzen").clicked() {
@@ -164,7 +164,7 @@ impl TeamPage {
         };
         let status = if self.wanted.contains_key(role) { if enabled { "wird eingeschaltet …".to_string() } else { "wird ausgeschaltet …".to_string() } } else { status };
         role_card(ui, level, name, "", &status, right, |ui| {
-            egui::CollapsingHeader::new(RichText::new("Details").size(12.5).color(MUTED)).id_salt(("details", role)).show(ui, |ui| details(ui, s, role, cfg));
+            egui::CollapsingHeader::new(RichText::new("Details").size(11.5).color(MUTED)).id_salt(("details", role)).show(ui, |ui| details(ui, s, role, cfg));
             ui.add_space(4.0);
             self.chat(ui, s, handle, role, name, chat);
         });
@@ -187,7 +187,7 @@ impl TeamPage {
                 }
                 if chat.busy {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.add(egui::Spinner::new().size(11.0));
                         muted(ui, format!("{name} schreibt …"));
                     });
                 }
@@ -254,7 +254,7 @@ fn bubble(ui: &mut Ui, m: &Message, role: &str) {
         egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_max_width(max);
             ui.vertical(|ui| {
-                ui.label(RichText::new(format!("{who}{tag} · {time}")).size(11.0).color(who_color));
+                ui.label(RichText::new(format!("{who}{tag} · {time}")).size(10.5).color(who_color));
                 if let Some(url) = super::message_text::show(ui, &m.text) { crate::sys::open(&url); }
             });
         });
@@ -320,7 +320,7 @@ fn details(ui: &mut Ui, s: &Snapshot, role: &str, cfg: &TeamConfig) {
                 let next = po.next_due.as_deref().and_then(parse_time).map(|t| relative(t, now)).unwrap_or_else(|| "—".into());
                 muted(ui, format!("letzter Lauf {last} ({}) · nächster {next} · heute {}", if po.last_result.is_empty() { "—" } else { &po.last_result }, po.runs_today));
                 if !po.last_note.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(&po.last_note).color(MUTED).size(12.5)).wrap());
+                    ui.add(egui::Label::new(RichText::new(&po.last_note).color(MUTED).size(11.5)).wrap());
                 }
             }
         }
@@ -347,7 +347,7 @@ fn details(ui: &mut Ui, s: &Snapshot, role: &str, cfg: &TeamConfig) {
                 let issues = if st.filed_issues.is_empty() { String::new() } else { format!(" · Issues {}", st.filed_issues.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")) };
                 muted(ui, format!("letzter Lauf {last} ({}){issues}", if st.last_result.is_empty() { "—" } else { &st.last_result }));
                 if !st.last_note.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(&st.last_note).color(MUTED).size(12.5)).wrap());
+                    ui.add(egui::Label::new(RichText::new(&st.last_note).color(MUTED).size(11.5)).wrap());
                 }
             }
         }

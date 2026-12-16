@@ -58,17 +58,17 @@ impl RulesPage {
             for d in docs {
                 if d.role != last_role {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(d.role).strong().size(13.5));
+                    ui.label(RichText::new(d.role).strong().size(12.0));
                     last_role = d.role;
                 }
                 let custom = self.customised.as_ref().is_some_and(|(_, ids)| ids.contains(&d.id));
                 let marker = if custom { "  •" } else { "" };
-                if ui.selectable_label(d.id == selected, RichText::new(format!("{}{marker}", d.title)).size(13.0)).clicked() {
+                if ui.selectable_label(d.id == selected, RichText::new(format!("{}{marker}", d.title)).size(12.0)).clicked() {
                     self.selected = Some(d.id.clone());
                 }
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("• = eigene Fassung aktiv").color(MUTED).size(11.5));
+            ui.label(RichText::new("• = eigene Fassung aktiv").color(MUTED).size(10.5));
         });
     }
 
@@ -99,7 +99,7 @@ impl RulesPage {
 fn toolbar(ui: &mut Ui, doc: &PromptDoc, b: &mut Buffer, builtin: &str, handle: &Handle) {
     let dirty = b.saved != b.text;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} — {}", doc.role, doc.title)).size(16.0).strong());
+        ui.label(RichText::new(format!("{} — {}", doc.role, doc.title)).size(13.5).strong());
         let (state, color) = if b.overridden { ("eigene Fassung", theme::ACCENT) } else { ("eingebaut", theme::OK) };
         pill(ui, state, color);
     });
@@ -125,7 +125,7 @@ fn toolbar(ui: &mut Ui, doc: &PromptDoc, b: &mut Buffer, builtin: &str, handle: 
             ui.label(RichText::new("• ungespeichert").color(theme::WARN));
         }
     });
-    ui.label(RichText::new(doc.override_path.display().to_string()).color(MUTED).size(11.5));
+    ui.label(RichText::new(doc.override_path.display().to_string()).color(MUTED).size(10.5));
 }
 
 /// Placeholders of the built-in; unknown ones in the edited text (Python `str.format`
@@ -135,12 +135,12 @@ fn placeholder_line(ui: &mut Ui, builtin: &str, text: &str) {
     // plain wrapped text: framed pills can't wrap (their width is unknown before layout)
     let names: Vec<String> = known.iter().map(|p| format!("{{{p}}}")).collect();
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Platzhalter:").color(MUTED).size(12.0));
-        ui.add(egui::Label::new(RichText::new(names.join("   ")).monospace().size(12.0).color(theme::ACCENT)).wrap());
+        ui.label(RichText::new("Platzhalter:").color(MUTED).size(11.0));
+        ui.add(egui::Label::new(RichText::new(names.join("   ")).monospace().size(11.0).color(theme::ACCENT)).wrap());
     });
     let problems = prompts::format_problems(text, &known);
     if !problems.is_empty() {
         let msg = format!("{} — so würde der Agent seine eingebaute Fassung nutzen. Echte geschweifte Klammern verdoppeln: {{{{ }}}}", problems.join("; "));
-        ui.add(egui::Label::new(RichText::new(msg).color(theme::WARN).size(12.5)).wrap());
+        ui.add(egui::Label::new(RichText::new(msg).color(theme::WARN).size(11.5)).wrap());
     }
 }
