@@ -3,7 +3,7 @@
 use crate::collector::{Action, Handle};
 use crate::core::health::{self, Health, Level};
 use crate::core::snapshot::{relative, Snapshot};
-use crate::ui::{activity::ActivityPage, discovery, github, logs::LogsPage, overview, projects::ProjectsPage, rules::RulesPage, settings::SettingsPage, setup, team::TeamPage};
+use crate::ui::{activity::ActivityPage, discovery, github, logs::LogsPage, overview, projects::ProjectsPage, rules::RulesPage, settings::SettingsPage, setup, team::TeamPage, tokens};
 use crate::ui::theme::{self, MUTED};
 use crate::ui::widgets::level_dot;
 use crate::{tray, win};
@@ -23,6 +23,7 @@ pub enum Page {
     Logs,
     Setup,
     Discovery,
+    Tokens,
 }
 
 const PAGES: &[(Page, &str, &str)] = &[
@@ -32,6 +33,7 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::Activity, "📋", "Aktivität"),
     (Page::Github, "🐙", "GitHub"),
     (Page::Discovery, "🔭", "Discovery"),
+    (Page::Tokens, "💰", "Tokens"),
     (Page::Settings, "⚙", "Einstellungen"),
     (Page::Rules, "📜", "Regeln"),
     (Page::Logs, "🗒", "Protokolle"),
@@ -61,8 +63,8 @@ fn fix_tiny_window(ctx: &egui::Context) -> bool {
 impl Page {
     /// `--page overview|team|projects|activity|github|discovery|settings|rules|logs|setup`
     pub fn from_arg(name: &str) -> Option<Self> {
-        let all = [Page::Overview, Page::Team, Page::Projects, Page::Activity, Page::Github, Page::Discovery, Page::Settings, Page::Rules, Page::Logs, Page::Setup];
-        let names = ["overview", "team", "projects", "activity", "github", "discovery", "settings", "rules", "logs", "setup"];
+        let all = [Page::Overview, Page::Team, Page::Projects, Page::Activity, Page::Github, Page::Discovery, Page::Tokens, Page::Settings, Page::Rules, Page::Logs, Page::Setup];
+        let names = ["overview", "team", "projects", "activity", "github", "discovery", "tokens", "settings", "rules", "logs", "setup"];
         names.iter().position(|n| n.eq_ignore_ascii_case(name)).map(|i| all[i])
     }
 }
@@ -219,6 +221,7 @@ impl eframe::App for App {
                     Page::Activity => self.activity.show(ui, &s),
                     Page::Github => github::show(ui, &s),
                     Page::Discovery => discovery::show(ui, &s, &self.handle),
+                    Page::Tokens => tokens::show(ui, &s),
                     Page::Settings => {
                         if self.settings.show(ui, &s, &self.handle) {
                             self.page = Page::Setup;

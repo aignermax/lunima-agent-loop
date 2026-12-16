@@ -262,7 +262,7 @@ impl ClaudeCli {
                 env
             },
             settings_file: Some(settings_file),
-            log_file: Some(log_file),
+            log_file: Some(log_file.clone()),
             // long foreground commands are allowed up to the hard limit
             inactivity: job.max_duration.map_or(inactivity, |d| d.max(inactivity)),
             deadline: self.deadline(job),
@@ -271,7 +271,13 @@ impl ClaudeCli {
             memory_guard: true,
             stop,
         };
-        let out = run_session(backend, &session).map_err(|e| LlmError::Failed(e.to_string()))?;
+        let out = run_session(backend, &session);
+        if backend == Backend::Claude {
+            if let Some(state) = self.settings_file.parent() {
+                team_core::usage::observe(state, team_core::usage::CLAUDE, &log_file);
+            }
+        }
+        let out = out.map_err(|e| LlmError::Failed(e.to_string()))?;
         if let Some(until) = out.usage_limit_until {
             return Err(LlmError::UsageLimit(backend, until));
         }

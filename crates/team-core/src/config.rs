@@ -476,13 +476,31 @@ pub struct TeamConfig {
     pub ux_review: UxReview,
     pub product_discovery: ProductDiscovery,
     pub resources: Resources,
+    /// spreading the subscription's weekly budget up to its reset (`usage::hold`)
+    pub pacing: Pacing,
     /// `@agent` comments on PRs trigger the PR-feedback role
     pub pr_feedback_marker: String,
 }
 
+/// `[pacing]`: new Claude work waits while the account is ahead of an even spend of its
+/// weekly limit, so the budget lasts until the reset and a reserve stays for interactive use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pacing {
+    pub enabled: bool,
+    /// share of the weekly limit (percent) the agents leave unused at the reset
+    pub reserve_percent: u32,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self { enabled: true, reserve_percent: 15 }
+    }
+}
+
 impl Default for TeamConfig {
     fn default() -> Self {
-        Self { runner: Runner::default(), machine: machine_name(), poll_seconds: 15, roles: Roles::default(), repos: Vec::new(), discovery: Discovery::default(), labels: Labels::default(), models: Models::default(), providers: Providers::default(), budgets: Budgets::default(), product_owner: ProductOwner::default(), ux_review: UxReview::default(), product_discovery: ProductDiscovery::default(), resources: Resources::default(), pr_feedback_marker: "@agent".into() }
+        Self { runner: Runner::default(), machine: machine_name(), poll_seconds: 15, roles: Roles::default(), repos: Vec::new(), discovery: Discovery::default(), labels: Labels::default(), models: Models::default(), providers: Providers::default(), budgets: Budgets::default(), product_owner: ProductOwner::default(), ux_review: UxReview::default(), product_discovery: ProductDiscovery::default(), resources: Resources::default(), pacing: Pacing::default(), pr_feedback_marker: "@agent".into() }
     }
 }
 

@@ -58,6 +58,10 @@ pub struct Snapshot {
     pub autostart: bool,
     pub refreshed: DateTime<Local>,
     pub slow_refreshed: Option<DateTime<Local>>,
+    /// tokens per role from the session logs (slow round)
+    pub usage: Option<team_core::usage::Report>,
+    /// `state/limits.json`: the subscription's utilisation as the last session reported it
+    pub limits: BTreeMap<String, team_core::usage::Limits>,
 }
 
 impl Snapshot {
@@ -87,6 +91,8 @@ impl Snapshot {
             autostart: false,
             refreshed: Local::now(),
             slow_refreshed: None,
+            usage: None,
+            limits: BTreeMap::new(),
         }
     }
 

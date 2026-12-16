@@ -145,7 +145,7 @@ pub fn start(paths: Paths, on_change: Arc<dyn Fn() + Send + Sync>) -> Handle {
     let shared = Arc::new(Shared { update_preparing: std::sync::atomic::AtomicBool::new(false), snapshot: Mutex::new(Snapshot::empty(paths.clone())), notice: Mutex::new(None), busy: Mutex::new(None) });
     let (tx, rx) = mpsc::channel();
     let (slow_tx, slow_rx) = mpsc::channel();
-    let slow = SlowWorker { shared: shared.clone(), paths: paths.clone(), on_change: on_change.clone() };
+    let slow = SlowWorker { shared: shared.clone(), paths: paths.clone(), on_change: on_change.clone(), usage: Mutex::new(team_core::usage::ReportCache::default()) };
     std::thread::Builder::new().name("collector-slow".into()).spawn(move || slow.run(slow_rx)).expect("spawn slow collector");
     let worker = Worker { shared: shared.clone(), paths, cache: PassCache::default(), on_change, slow: slow_tx, persistence_errors: BTreeMap::new() };
     std::thread::Builder::new().name("collector".into()).spawn(move || worker.run(rx)).expect("spawn collector");
@@ -236,6 +236,8 @@ struct SlowWorker {
     shared: Arc<Shared>,
     paths: Paths,
     on_change: Arc<dyn Fn() + Send + Sync>,
+    /// the logs are hundreds of MB: only new or changed ones are read again
+    usage: Mutex<team_core::usage::ReportCache>,
 }
 
 impl SlowWorker {
@@ -265,6 +267,13 @@ impl SlowWorker {
     }
 
     fn refresh_slow(&self) {
+        // local files only: published before the network probes, which take seconds
+        let usage = self.usage.lock().expect("usage lock").report(&self.paths.logs(), Local::now().date_naive());
+        let limits = team_core::usage::load(&self.paths.state());
+        self.update(|s| {
+            s.usage = Some(usage);
+            s.limits = limits;
+        });
         let snap = self.snap();
         let service = Some(agent_service::query());
         let default = team_core::config::TeamConfig::default();
