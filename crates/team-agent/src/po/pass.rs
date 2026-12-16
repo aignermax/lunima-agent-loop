@@ -134,7 +134,7 @@ pub fn prompt(ctx: &Ctx, clone: &Path, prs: &[PullRequest], issues: &[Issue]) ->
     v.insert("ROADMAP", roadmap);
     v.insert("OPEN_PRS", pr_list);
     v.insert("OPEN_TASK_ISSUES", issue_list);
-    Ok(format!("{}{}{}{}", ctx.render("po-owner", &v)?, customer_context(ctx), crate::ux::po_section(ctx), crate::product_discovery::report::po_section(ctx, clone, &po.repo)))
+    Ok(format!("{}{}{}{}{}", ctx.render("po-owner", &v)?, crate::repo_map::section(clone), customer_context(ctx), crate::ux::po_section(ctx), crate::product_discovery::report::po_section(ctx, clone, &po.repo)))
 }
 
 /// Clone on the integration branch; the branch is created from the base if missing.
@@ -147,6 +147,8 @@ fn prepare(ctx: &Ctx) -> Result<RepoSetup, String> {
         setup.clone.fetch()?;
     }
     setup.clone.reset_to_remote(&po.integration_branch)?;
+    // the PO's code questions and its repository map come from the index, as in the coder's worktrees
+    crate::coder::code_index::refresh(&setup.clone.dir);
     Ok(setup)
 }
 

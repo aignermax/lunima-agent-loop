@@ -33,6 +33,10 @@ fn main() {
         Some("status") => status(),
         Some("run") => run(),
         // an unknown hook must never exit 2: Claude Code would block every tool call of that kind
+        Some("repo-map") => {
+            print!("{}", team_agent::repo_map::section(std::path::Path::new(args.get(1).map(String::as_str).unwrap_or("."))).trim_start());
+            0
+        }
         Some("hook") => if args.get(1).map(String::as_str) == Some("bash-guard") { team_agent::bash_guard::run() } else { 0 },
         Some("once") => once(args.get(1).map(String::as_str).unwrap_or("")),
         Some("experiment") => experiment(&args[1..]),
