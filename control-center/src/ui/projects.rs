@@ -74,7 +74,7 @@ impl ProjectsPage {
             if let Some(error) = &self.edits.error {
                 ui.colored_label(theme::ERROR, format!("Nicht gespeichert: {error} — Eingaben bleiben erhalten."));
             } else if self.edits.is_saving() {
-                ui.horizontal(|ui| { ui.add(egui::Spinner::new().size(12.0)); ui.label("Projekte werden automatisch gespeichert …"); });
+                ui.horizontal(|ui| { ui.add(egui::Spinner::new().size(11.0)); ui.label("Projekte werden automatisch gespeichert …"); });
             } else if !self.edits.is_idle() { muted(ui, "Änderungen werden automatisch gespeichert …"); }
             else { muted(ui, "Alle Projektänderungen gespeichert · Schalter sofort, Eingaben nach kurzer Eingabepause"); }
         });
@@ -225,14 +225,14 @@ fn roles(ui: &mut Ui, s: &Snapshot, repo: &str) {
             ui.label(
                 RichText::new("QA/PR-Feedback: wird geladen …")
                     .color(MUTED)
-                    .size(12.0),
+                    .size(11.0),
             );
         }
         Some(Err(_)) => {
             ui.label(
                 RichText::new("keine .agent.toml → kein QA/PR-Feedback")
                     .color(MUTED)
-                    .size(12.0),
+                    .size(11.0),
             );
         }
         Some(Ok(enabled)) => {

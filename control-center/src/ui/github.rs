@@ -54,7 +54,7 @@ fn row(ui: &mut Ui, number: u64, title: &str, url: &str, age: &str, pills: impl 
     ui.horizontal(|ui| {
         ui.add_sized([52.0, 20.0], egui::Label::new(RichText::new(format!("#{number}")).color(MUTED)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(age).color(MUTED).size(12.0)));
+            ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(age).color(MUTED).size(11.0)));
             pills(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let link = ui.add(egui::Label::new(RichText::new(title).color(theme::ACCENT)).truncate().sense(egui::Sense::click()));

@@ -71,7 +71,7 @@ impl LogsPage {
                     egui::ScrollArea::vertical().id_salt("log-list").max_height(540.0).show(ui, |ui| {
                         for f in &files {
                             let label = format!("{}  ·  {} KB", f.name, f.size.div_ceil(1024));
-                            if ui.selectable_label(self.selected.as_ref() == Some(&f.path), RichText::new(label).size(12.5)).clicked() {
+                            if ui.selectable_label(self.selected.as_ref() == Some(&f.path), RichText::new(label).size(11.5)).clicked() {
                                 self.selected = Some(f.path.clone());
                             }
                         }
@@ -96,13 +96,13 @@ impl LogsPage {
         let text = self.cached.as_ref().map(|(_, _, t)| t.as_str()).unwrap_or("");
         card(ui, None, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("letzte {TAIL_LINES} Zeilen")).color(MUTED).size(12.0));
+                ui.label(RichText::new(format!("letzte {TAIL_LINES} Zeilen")).color(MUTED).size(11.0));
                 if ui.small_button("Datei öffnen").clicked() {
                     sys::open_path(&path);
                 }
             });
             egui::ScrollArea::both().id_salt("log-view").max_height(530.0).stick_to_bottom(true).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).extend());
+                ui.add(egui::Label::new(RichText::new(text).monospace().size(11.0)).extend());
             });
         });
     }

@@ -3,6 +3,7 @@
 //! Health details stay folded away while everything is fine.
 
 use super::theme::{self, MUTED};
+use super::dashboard;
 use super::widgets::{self, card, level_dot, pill, primary, secondary};
 use crate::app::Page;
 use crate::collector::{Action, Handle};
@@ -16,7 +17,7 @@ use eframe::egui::{self, RichText, Ui};
 use team_core::state::parse_time;
 
 /// Timeline length on the page; the activity page has the rest.
-const TIMELINE_ROWS: usize = 25;
+const TIMELINE_ROWS: usize = 14;
 const TIMELINE_DAYS: i64 = 7;
 
 /// Returns a page to switch to (a fix or a link that lives elsewhere).
@@ -26,13 +27,24 @@ pub fn show(ui: &mut Ui, s: &Snapshot, health: &Health, handle: &Handle) -> Opti
     let events = digest::events(&s.passes, &s.history, s.github.as_ref().and_then(|g| g.as_ref().ok()), &repo, now - Duration::days(TIMELINE_DAYS));
     let mut target = None;
     hero(ui, s, health, handle, &events, now);
-    ui.add_space(12.0);
+    ui.add_space(10.0);
     waiting(ui, s, health, handle, &mut target);
-    ui.add_space(12.0);
+    dashboard::heading(ui, "Agenten");
+    dashboard::agents(ui, s);
+    ui.add_space(6.0);
+    dashboard::figures(ui, s);
+    ui.add_space(10.0);
+    dashboard::charts(ui, s);
+    ui.add_space(4.0);
+    ui.columns(2, |c| {
+        dashboard::heading(&mut c[0], "Letzte Aktivität");
+        timeline(&mut c[0], &events, now, &mut target);
+        dashboard::heading(&mut c[1], "Letzte Tasks");
+        dashboard::recent_tasks(&mut c[1], s);
+    });
+    ui.add_space(10.0);
     po_report(ui, s, &repo, now, &mut target);
-    ui.add_space(12.0);
-    timeline(ui, &events, now, &mut target);
-    ui.add_space(12.0);
+    ui.add_space(10.0);
     checks(ui, health, handle, &mut target);
     target
 }
@@ -43,28 +55,28 @@ fn hero(ui: &mut Ui, s: &Snapshot, health: &Health, handle: &Handle, events: &[E
         .fill(theme::tint(color, 22))
         .stroke(egui::Stroke::new(1.0_f32, theme::tint(color, 120)))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-        .inner_margin(egui::Margin::same(20))
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                level_dot(ui, health.overall, 11.0);
+                level_dot(ui, health.overall, 7.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&health.headline).size(26.0).strong());
+                    ui.label(RichText::new(&health.headline).size(20.0).strong());
                     if !health.subline.is_empty() {
                         ui.label(RichText::new(&health.subline).color(MUTED));
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| hero_buttons(ui, s, handle));
             });
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             let day: Vec<Event> = events.iter().filter(|e| now - e.when < Duration::hours(24)).cloned().collect();
             let text = match digest::sentence(&day) {
                 Some(sentence) => format!("Letzte 24 Stunden: {sentence}."),
                 None => "In den letzten 24 Stunden ist nichts fertig geworden.".into(),
             };
-            ui.label(RichText::new(text).size(16.0));
+            ui.label(RichText::new(text).size(13.5));
             if let Some(next) = s.po.as_ref().and_then(|p| p.next_due.as_deref()).and_then(parse_time) {
-                ui.label(RichText::new(format!("Nächster Lauf des Product Owners um {} ({})", next.format("%H:%M"), relative(next, now))).color(MUTED).size(13.0));
+                ui.label(RichText::new(format!("Nächster Lauf des Product Owners um {} ({})", next.format("%H:%M"), relative(next, now))).color(MUTED).size(12.0));
             }
         });
 }
@@ -110,7 +122,7 @@ fn waiting(ui: &mut Ui, s: &Snapshot, health: &Health, handle: &Handle, target: 
         if let Some(gap) = &github_gap {
             ui.horizontal(|ui| {
                 widgets::dot(ui, theme::WARN, 4.0);
-                ui.add(egui::Label::new(RichText::new(gap).color(MUTED).size(13.0)).truncate());
+                ui.add(egui::Label::new(RichText::new(gap).color(MUTED).size(12.0)).truncate());
             });
         }
         if unread == 0 && problems.is_empty() && github.is_empty() {
@@ -152,9 +164,9 @@ fn po_report(ui: &mut Ui, s: &Snapshot, repo: &str, now: DateTime<Local>, target
     let Some(entry) = s.passes.iter().find(|e| e.pass.summary.as_deref().is_some_and(|t| !t.is_empty())) else { return };
     card(ui, None, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Letzter Bericht des Product Owners").size(15.5).strong());
+            ui.label(RichText::new("Letzter Bericht des Product Owners").size(13.0).strong());
             if let Some(t) = entry.file.started {
-                ui.label(RichText::new(relative(t, now)).color(MUTED).size(13.0));
+                ui.label(RichText::new(relative(t, now)).color(MUTED).size(12.0));
             }
             if matches!(entry.outcome(false), Outcome::Failed(_)) {
                 pill(ui, "mit Fehler beendet", theme::ERROR);
@@ -204,7 +216,7 @@ fn day_label(t: DateTime<Local>, now: DateTime<Local>) -> String {
 }
 
 fn timeline(ui: &mut Ui, events: &[Event], now: DateTime<Local>, target: &mut Option<Page>) {
-    card(ui, Some("Was passiert ist"), |ui| {
+    card(ui, None, |ui| {
         if events.is_empty() {
             widgets::muted(ui, format!("In den letzten {TIMELINE_DAYS} Tagen nichts Fertiges."));
             return;
@@ -214,22 +226,22 @@ fn timeline(ui: &mut Ui, events: &[Event], now: DateTime<Local>, target: &mut Op
             let label = day_label(e.when, now);
             if label != day {
                 ui.add_space(if day.is_empty() { 0.0 } else { 8.0 });
-                ui.label(RichText::new(&label).color(MUTED).size(12.5).strong());
+                ui.label(RichText::new(&label).color(MUTED).size(11.5).strong());
                 day = label;
             }
             ui.horizontal(|ui| {
                 let cell = |ui: &mut Ui, width: f32, add: &mut dyn FnMut(&mut Ui)| {
-                    ui.allocate_ui_with_layout(egui::vec2(width, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(width);
                         add(ui);
                     });
                 };
-                cell(ui, 44.0, &mut |ui| {
-                    ui.label(RichText::new(e.when.format("%H:%M").to_string()).color(MUTED).size(12.5));
+                cell(ui, 38.0, &mut |ui| {
+                    ui.label(RichText::new(e.when.format("%H:%M").to_string()).color(MUTED).size(11.5));
                 });
-                cell(ui, 92.0, &mut |ui| pill(ui, e.kind.label(), kind_color(e.kind)));
+                cell(ui, 84.0, &mut |ui| pill(ui, e.kind.label(), kind_color(e.kind)));
                 let number = e.number.map(|n| format!("#{n}")).unwrap_or_default();
-                cell(ui, 52.0, &mut |ui| {
+                cell(ui, 46.0, &mut |ui| {
                     ui.label(RichText::new(&number).color(MUTED));
                 });
                 let title = if e.title.is_empty() { number.clone() } else { e.title.clone() };
@@ -263,7 +275,7 @@ fn checks(ui: &mut Ui, health: &Health, handle: &Handle, target: &mut Option<Pag
     let fine = health.checks.iter().filter(|c| !needs_max(c)).count();
     let title = if fine == health.checks.len() { format!("Technik · alle {} Prüfungen in Ordnung", health.checks.len()) } else { format!("Technik · {} von {} Prüfungen in Ordnung", fine, health.checks.len()) };
     card(ui, None, |ui| {
-        egui::CollapsingHeader::new(RichText::new(title).size(14.5).strong()).id_salt("overview-health").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(title).size(12.5).strong()).id_salt("overview-health").default_open(false).show(ui, |ui| {
             for (i, c) in health.checks.iter().enumerate() {
                 if i > 0 {
                     ui.separator();
@@ -279,7 +291,7 @@ fn check_row(ui: &mut Ui, c: &Check, handle: &Handle, target: &mut Option<Page>)
         level_dot(ui, c.level, 5.0);
         ui.vertical(|ui| {
             ui.label(RichText::new(&c.title).strong());
-            ui.add(egui::Label::new(RichText::new(&c.detail).color(MUTED).size(13.0)).wrap());
+            ui.add(egui::Label::new(RichText::new(&c.detail).color(MUTED).size(12.0)).wrap());
         });
         if let Some((label, fix)) = &c.fix {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

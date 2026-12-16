@@ -162,7 +162,32 @@ pub struct Sample {
     /// `YYYY-MM-DD` from the file name
     pub day: String,
     pub totals: Totals,
+    pub outcome: RunOutcome,
+    /// wall time the CLI reported (0 without a result)
+    pub duration_ms: u64,
 }
+
+/// How a session ended, for the dashboard's run activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Succeeded,
+    /// a successful retry or QA fix: work that failed a check and got repaired
+    Recovered,
+    /// the CLI reported an error
+    Failed,
+    /// no result: killed, timed out, crashed (only logs untouched for [`STALE_AFTER`])
+    Other,
+}
+
+impl RunOutcome {
+    pub const ALL: [RunOutcome; 4] = [RunOutcome::Succeeded, RunOutcome::Recovered, RunOutcome::Failed, RunOutcome::Other];
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// A log without a result that was written to this recently may belong to a running session.
+pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// `<day>_<time>_<label>.jsonl` → (day, kind) for a log in `logs/<role>/`.
 pub fn classify(role: &str, file_name: &str) -> Option<(String, String)> {
@@ -184,19 +209,44 @@ pub fn classify(role: &str, file_name: &str) -> Option<(String, String)> {
     Some((day.to_string(), if kind.is_empty() { role.to_string() } else { kind }))
 }
 
+/// Milliseconds from the start time in a log's name (`<day>_<HHMMSS>_…`) to `modified`.
+fn written_for(path: &Path, modified: Option<std::time::SystemTime>) -> Option<u64> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let start = chrono::NaiveDateTime::parse_from_str(name.get(..17)?, "%Y-%m-%d_%H%M%S").ok()?;
+    let start = start.and_local_timezone(chrono::Local).single()?;
+    let end: chrono::DateTime<chrono::Local> = modified?.into();
+    u64::try_from((end - start).num_milliseconds()).ok()
+}
+
 /// The token totals of one session log: its `result` event (absent while it runs or after a
 /// crash → `None`).
 pub fn sample(role: &str, path: &Path) -> Option<Sample> {
     let (day, kind) = classify(role, &path.file_name()?.to_string_lossy())?;
     let file = std::fs::File::open(path).ok()?;
+    let modified = file.metadata().ok().and_then(|m| m.modified().ok());
     let mut result = None;
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         if line.contains("\"type\":\"result\"") {
             result = Some(line);
         }
     }
-    let v: serde_json::Value = serde_json::from_str(&result?).ok()?;
-    let u = v.get("usage")?;
+    let Some(result) = result else {
+        let stale = modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= STALE_AFTER);
+        return stale.then(|| Sample { role: role.to_string(), kind, day, totals: Totals::default(), outcome: RunOutcome::Other, duration_ms: 0 });
+    };
+    let v: serde_json::Value = serde_json::from_str(&result).ok()?;
+    let failed = v.get("is_error").and_then(|x| x.as_bool()).unwrap_or(false) || v.get("subtype").and_then(|x| x.as_str()).is_some_and(|s| s != "success");
+    let outcome = match () {
+        _ if failed => RunOutcome::Failed,
+        _ if matches!(kind.as_str(), "retry" | "qafix") => RunOutcome::Recovered,
+        _ => RunOutcome::Succeeded,
+    };
+    // Codex reports no duration: from the start in the file name to the log's last write
+    let duration_ms = v.get("duration_ms").and_then(|x| x.as_u64()).or_else(|| written_for(path, modified)).unwrap_or(0);
+    let Some(u) = v.get("usage") else {
+        // e.g. Codex's error result: a run for the dashboard, not a token session
+        return Some(Sample { role: role.to_string(), kind, day, totals: Totals::default(), outcome, duration_ms });
+    };
     let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
     let totals = Totals {
         sessions: 1,
@@ -206,7 +256,7 @@ pub fn sample(role: &str, path: &Path) -> Option<Sample> {
         output: n("output_tokens"),
         cost_usd: v.get("total_cost_usd").and_then(|x| x.as_f64()).unwrap_or(0.0),
     };
-    Some(Sample { role: role.to_string(), kind, day, totals })
+    Some(Sample { role: role.to_string(), kind, day, totals, outcome, duration_ms })
 }
 
 /// Per-role totals for today, the last 7 and the last 28 days, plus the coder's split by kind.
@@ -218,6 +268,10 @@ pub struct Report {
     pub kinds: BTreeMap<String, Totals>,
     /// day → tokens (28 days, all roles)
     pub days: BTreeMap<String, u64>,
+    /// day → sessions by [`RunOutcome`] (28 days, all roles)
+    pub runs: BTreeMap<String, [u32; 4]>,
+    /// role → session wall time in the last 7 days (ms)
+    pub busy_ms: BTreeMap<String, u64>,
 }
 
 /// Re-reads only logs that are new or changed since the last scan (they are hundreds of MB).
@@ -246,7 +300,9 @@ impl ReportCache {
                 let size = meta.as_ref().map_or(0, |m| m.len());
                 let modified = meta.and_then(|m| m.modified().ok());
                 live.insert(path.clone());
-                let fresh = self.seen.get(&path).is_some_and(|(s, m, _)| *s == size && *m == modified);
+                // a log without a result is looked at again once it is old enough to count as aborted
+                let now_stale = modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= STALE_AFTER);
+                let fresh = self.seen.get(&path).is_some_and(|(s, m, cached)| *s == size && *m == modified && (cached.is_some() || !now_stale));
                 if !fresh {
                     let s = sample(&role, &path);
                     self.seen.insert(path, (size, modified, s));
@@ -262,7 +318,9 @@ impl ReportCache {
             slots[2].add(&s.totals);
             if day >= week {
                 slots[1].add(&s.totals);
+                *report.busy_ms.entry(s.role.clone()).or_default() += s.duration_ms;
             }
+            report.runs.entry(s.day.clone()).or_default()[s.outcome.index()] += 1;
             if day == today {
                 slots[0].add(&s.totals);
             }
@@ -325,6 +383,35 @@ mod tests {
     }
 
     #[test]
+    fn a_run_ends_succeeded_recovered_failed_or_other() {
+        let t = tempfile::tempdir().unwrap();
+        let log = |name: &str, body: &str| {
+            let p = t.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let ok = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":5000,"usage":{"input_tokens":1}}"#;
+        let err = r#"{"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":1}}"#;
+        let codex_err = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+        let s = sample("qa", &log("2026-12-16_090000_qa.jsonl", codex_err)).unwrap();
+        assert_eq!((s.outcome, s.totals.sessions), (RunOutcome::Failed, 0), "a result without usage is a failed run, not a token session");
+        let s = sample("coder", &log("2026-12-16_090000_coder_o_r_issue-1.jsonl", ok)).unwrap();
+        assert_eq!((s.outcome, s.duration_ms), (RunOutcome::Succeeded, 5000));
+        assert_eq!(sample("coder", &log("2026-12-16_090000_coder_o_r_retry-1.jsonl", ok)).unwrap().outcome, RunOutcome::Recovered);
+        let failed = log("2026-12-16_090000_coder_o_r_qafix-1.jsonl", err);
+        assert_eq!(sample("coder", &failed).unwrap().outcome, RunOutcome::Failed);
+        let end = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap().and_hms_opt(9, 20, 0).unwrap().and_local_timezone(chrono::Local).unwrap();
+        std::fs::File::options().write(true).open(&failed).unwrap().set_modified(end.into()).unwrap();
+        assert_eq!(sample("coder", &failed).unwrap().duration_ms, 20 * 60_000, "no duration_ms: start in the name to the last write");
+        let silent = log("2026-12-16_090000_coder_o_r_issue-2.jsonl", "{\"type\":\"system\"}\n");
+        assert!(sample("coder", &silent).is_none(), "written just now: may still run");
+        let old = std::time::SystemTime::now() - STALE_AFTER - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&silent).unwrap().set_modified(old).unwrap();
+        let s = sample("coder", &silent).unwrap();
+        assert_eq!((s.outcome, s.totals.sessions), (RunOutcome::Other, 0), "an abandoned log counts as a run, not as a token session");
+    }
+
+    #[test]
     fn log_names_say_role_kind_and_day() {
         assert_eq!(classify("coder", "2026-12-14_105325_coder_aignermax_Lunima_issue-1811.jsonl"), Some(("2026-12-14".into(), "issue".into())));
         assert_eq!(classify("coder", "2026-12-14_112247_coder_aignermax_Lunima_review-1825.jsonl").unwrap().1, "review");
@@ -359,6 +446,13 @@ mod tests {
         assert_eq!(r.roles["chat"][1].sessions, 0, "chat 15 days ago: only in 28 days");
         assert_eq!(r.kinds["coder/review"].input, 50);
         assert_eq!(r.days["2026-12-16"], 1110);
+        assert_eq!(r.runs["2026-12-16"], [1, 0, 0, 0], "the running retry is not counted yet");
+        let silent = t.path().join("coder").join("2026-12-16_100000_coder_o_r_retry-1.jsonl");
+        let old = std::time::SystemTime::now() - STALE_AFTER - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&silent).unwrap().set_modified(old).unwrap();
+        let r = cache.report(t.path(), today);
+        assert_eq!(r.runs["2026-12-16"], [1, 0, 0, 1], "the cached unfinished log counts as aborted once it is stale");
+        assert_eq!(r.roles["coder"][0].sessions, 1, "an aborted run is no token session");
         write("coder", "2026-12-16_090000_coder_o_r_issue-1.jsonl", 200, 1.5);
         assert_eq!(cache.report(t.path(), today).roles["coder"][0].input, 200, "a changed log is read again");
     }

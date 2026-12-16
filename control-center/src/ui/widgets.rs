@@ -11,7 +11,7 @@ pub fn card<R>(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui) -> R)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
-                ui.label(RichText::new(t).size(15.5).strong());
+                ui.label(RichText::new(t).size(13.0).strong());
                 ui.add_space(6.0);
             }
             add(ui)
@@ -36,19 +36,19 @@ pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(theme::tint(color, 38))
         .stroke(Stroke::new(1.0, theme::tint(color, 110)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).extend()));
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(6, 1))
+        .show(ui, |ui| ui.add(egui::Label::new(RichText::new(text).size(11.0).color(color)).extend()));
 }
 
 /// Big number with a caption, used in the overview row.
 pub fn stat(ui: &mut Ui, caption: &str, value: &str, sub: &str) {
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(150.0);
-        ui.label(RichText::new(caption).size(12.0).color(MUTED));
-        ui.label(RichText::new(value).size(24.0).strong().color(TEXT));
+        ui.label(RichText::new(caption).size(11.0).color(MUTED));
+        ui.label(RichText::new(value).size(20.0).strong().color(TEXT));
         if !sub.is_empty() {
-            ui.label(RichText::new(sub).size(12.0).color(MUTED));
+            ui.label(RichText::new(sub).size(11.0).color(MUTED));
         }
     });
 }
@@ -70,15 +70,15 @@ pub fn link(ui: &mut Ui, text: &str, target: &str) {
 }
 
 pub fn muted(ui: &mut Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text.into()).color(MUTED).size(13.0));
+    ui.label(RichText::new(text.into()).color(MUTED).size(12.0));
 }
 
 pub fn page_title(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).size(26.0).strong());
+    ui.label(RichText::new(title).size(20.0).strong());
     if !subtitle.is_empty() {
         muted(ui, subtitle);
     }
-    ui.add_space(12.0);
+    ui.add_space(10.0);
 }
 
 /// iOS-style switch.

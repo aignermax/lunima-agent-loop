@@ -1,23 +1,24 @@
-//! Visual language: a calm dark theme, one indigo accent, traffic-light status colours.
+//! Visual language: a fine, neutral dark theme (small type, thin borders), one indigo accent,
+//! traffic-light status colours.
 
 use crate::core::health::Level;
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
 
-pub const BG: Color32 = Color32::from_rgb(0x0E, 0x11, 0x17);
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x12, 0x16, 0x1F);
-pub const CARD: Color32 = Color32::from_rgb(0x18, 0x1D, 0x29);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1E, 0x24, 0x33);
-pub const BORDER: Color32 = Color32::from_rgb(0x27, 0x2F, 0x41);
-pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE9, 0xF0);
-pub const MUTED: Color32 = Color32::from_rgb(0x8B, 0x94, 0xA8);
+pub const BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x13);
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x13, 0x14, 0x18);
+pub const CARD: Color32 = Color32::from_rgb(0x17, 0x19, 0x1E);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1E, 0x21, 0x28);
+pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x29, 0x31);
+pub const TEXT: Color32 = Color32::from_rgb(0xE4, 0xE6, 0xEB);
+pub const MUTED: Color32 = Color32::from_rgb(0x86, 0x8C, 0x99);
 pub const ACCENT: Color32 = Color32::from_rgb(0x7C, 0x8C, 0xFF);
 pub const OK: Color32 = Color32::from_rgb(0x3D, 0xD6, 0x8C);
 pub const WARN: Color32 = Color32::from_rgb(0xFF, 0xB5, 0x47);
 pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x6C);
 pub const INFO: Color32 = Color32::from_rgb(0x5A, 0xB0, 0xFF);
 
-pub const RADIUS: u8 = 12;
-pub const CARD_PAD: i8 = 16;
+pub const RADIUS: u8 = 8;
+pub const CARD_PAD: i8 = 14;
 
 pub fn level_color(level: Level) -> Color32 {
     match level {
@@ -41,16 +42,16 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+        (TextStyle::Heading, FontId::new(17.0, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(12.5, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(14.0, 7.0);
-    style.spacing.interact_size.y = 30.0;
+    style.spacing.item_spacing = egui::vec2(8.0, 5.0);
+    style.spacing.button_padding = egui::vec2(10.0, 4.0);
+    style.spacing.interact_size.y = 24.0;
     style.visuals = visuals();
     ctx.set_style(style);
 }
@@ -69,19 +70,19 @@ fn visuals() -> Visuals {
     v.window_stroke = Stroke::new(1.0, BORDER);
     let w = &mut v.widgets;
     for (state, fill) in [
-        (&mut w.inactive, Color32::from_rgb(0x22, 0x29, 0x3A)),
-        (&mut w.hovered, Color32::from_rgb(0x2B, 0x33, 0x48)),
-        (&mut w.active, Color32::from_rgb(0x33, 0x3D, 0x57)),
+        (&mut w.inactive, Color32::from_rgb(0x22, 0x25, 0x2D)),
+        (&mut w.hovered, Color32::from_rgb(0x2A, 0x2E, 0x38)),
+        (&mut w.active, Color32::from_rgb(0x32, 0x37, 0x44)),
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.corner_radius = CornerRadius::same(8);
+        state.corner_radius = CornerRadius::same(6);
         state.bg_stroke = Stroke::new(1.0, BORDER);
         state.fg_stroke = Stroke::new(1.0, TEXT);
     }
     w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
     w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    w.noninteractive.corner_radius = CornerRadius::same(8);
+    w.noninteractive.corner_radius = CornerRadius::same(6);
     v
 }
 

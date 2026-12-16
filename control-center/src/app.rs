@@ -98,21 +98,21 @@ impl App {
     }
 
     fn sidebar(&mut self, ctx: &egui::Context, s: &Snapshot, h: &Health) {
-        egui::SidePanel::left("nav").exact_width(220.0).resizable(false).frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
+        egui::SidePanel::left("nav").exact_width(196.0).resizable(false).frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::symmetric(12, 14))).show(ctx, |ui| {
             if self.updater.as_ref().is_some_and(|u|u.blocking()) || tray::quit_requested() || self.quit_flush.is_some() {ui.disable();}
             ui.horizontal(|ui| {
                 level_dot(ui, h.overall, 7.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Lunima Team").size(18.0).strong());
-                    ui.label(RichText::new("Control Center").size(12.0).color(MUTED));
+                    ui.label(RichText::new("Lunima Team").size(15.0).strong());
+                    ui.label(RichText::new("Control Center").size(11.0).color(MUTED));
                 });
             });
             ui.add_space(18.0);
             for (page, icon, label) in PAGES {
                 let selected = self.page == *page;
                 let badge = if *page == Page::Team && s.unread_questions() > 0 { format!("   ● {}", s.unread_questions()) } else { String::new() };
-                let text = RichText::new(format!("{icon}   {label}{badge}")).size(15.0).color(if selected { theme::TEXT } else { MUTED });
-                let button = egui::Button::new(text).fill(if selected { theme::tint(theme::ACCENT, 45) } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).min_size(egui::vec2(ui.available_width(), 36.0));
+                let text = RichText::new(format!("{icon}  {label}{badge}")).size(13.0).color(if selected { theme::TEXT } else { MUTED });
+                let button = egui::Button::new(text).fill(if selected { theme::tint(theme::ACCENT, 45) } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).min_size(egui::vec2(ui.available_width(), 28.0));
                 if ui.add(button).clicked() {
                     if self.page == Page::Settings && *page != Page::Settings {
                         self.settings.flush(s, &self.handle);
@@ -150,9 +150,9 @@ impl App {
 
 fn footer(ui: &mut egui::Ui, s: &Snapshot, handle: &Handle) {
     let now = Local::now();
-    ui.label(RichText::new(format!("Dateien {}", relative(s.refreshed, now))).size(11.5).color(MUTED));
+    ui.label(RichText::new(format!("Dateien {}", relative(s.refreshed, now))).size(11.0).color(MUTED));
     let slow = s.slow_refreshed.map(|t| relative(t, now)).unwrap_or_else(|| "läuft …".into());
-    ui.label(RichText::new(format!("GitHub & Werkzeuge {slow}")).size(11.5).color(MUTED));
+    ui.label(RichText::new(format!("GitHub & Werkzeuge {slow}")).size(11.0).color(MUTED));
     if ui.small_button("⟳ Jetzt prüfen").clicked() {
         handle.send(Action::RefreshAll);
     }
@@ -203,12 +203,12 @@ impl eframe::App for App {
         tray::sync(&self.handle);
         if self.page == Page::Projects || !self.projects.can_update() { self.projects.status(ctx); }
         self.sidebar(ctx, &s, &h);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(28, 22))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18))).show(ctx, |ui| {
             if self.updater.as_ref().is_some_and(|u|u.blocking()) || tray::quit_requested() || self.quit_flush.is_some() {ui.disable();}
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // forms and lists read best at a limited width; the Team page's two columns of
                 // role cards with chats use whatever the window offers
-                let max = if self.page == Page::Team { f32::INFINITY } else { 1080.0 };
+                let max = match self.page { Page::Team => f32::INFINITY, Page::Overview | Page::Tokens => 1480.0, _ => 1080.0 };
                 ui.set_max_width(ui.available_width().min(max));
                 match self.page {
                     Page::Overview => {

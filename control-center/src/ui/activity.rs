@@ -80,7 +80,7 @@ fn pass_card(ui: &mut Ui, entry: &PassEntry, repo: &str, open: bool, running: bo
     card(ui, None, |ui| {
         ui.horizontal(|ui| {
             let when = entry.file.started.map(|t| format!("{} · {}", t.format("%d.%m. %H:%M"), relative(t, now))).unwrap_or_else(|| entry.file.name.clone());
-            ui.label(RichText::new(when).strong().size(15.0));
+            ui.label(RichText::new(when).strong().size(13.0));
             pill(ui, label, color);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Log öffnen").clicked() {
@@ -114,7 +114,7 @@ fn details(ui: &mut Ui, pass: &Pass, repo: &str) {
                 }
             }
             if a.failed {
-                ui.label(RichText::new("fehlgeschlagen").color(theme::ERROR).size(12.0));
+                ui.label(RichText::new("fehlgeschlagen").color(theme::ERROR).size(11.0));
             }
         });
     }
@@ -123,7 +123,7 @@ fn details(ui: &mut Ui, pass: &Pass, repo: &str) {
     }
     if let Some(summary) = &pass.summary {
         ui.add_space(6.0);
-        ui.label(RichText::new("Abschlussbericht").color(MUTED).size(12.0));
+        ui.label(RichText::new("Abschlussbericht").color(MUTED).size(11.0));
         egui::Frame::new().fill(theme::BG).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             // the PO writes Markdown with links and bare #numbers: both clickable
