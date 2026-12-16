@@ -282,7 +282,7 @@ pub fn role_of_prompt(name: &str) -> Option<&'static str> {
         n if n.starts_with("coder-") || n == "reviewer" || n == "qa-fix" => "coder",
         n if n.starts_with("qa-") => "qa",
         "pr-feedback" => "pr-feedback",
-        "po-owner" => "product-owner",
+        "po-owner" | "po-merge" => "product-owner",
         n if n.starts_with("discovery-") => "product-discovery",
         _ => return None,
     })

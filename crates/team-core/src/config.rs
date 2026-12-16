@@ -313,6 +313,12 @@ pub struct ProductOwner {
     pub customer_max_age_hours: u32,
     /// time budget of the customer command (desktop reviews + checkout/build per review)
     pub customer_timeout_minutes: u64,
+    /// short merge-only passes per machine and day, started as soon as an agent PR has passed
+    /// QA instead of waiting for the next slot (0 = off: only the interval passes merge)
+    pub merge_passes_per_day: u32,
+    /// a full pass is skipped while open PRs and issues are unchanged since the last one,
+    /// at most this long (hours; 0 = never skip): the daily kill review still runs
+    pub unchanged_skip_hours: u64,
 }
 
 impl Default for ProductOwner {
@@ -329,6 +335,8 @@ impl Default for ProductOwner {
             customer_command: String::new(),
             customer_max_age_hours: 24,
             customer_timeout_minutes: 95,
+            merge_passes_per_day: 12,
+            unchanged_skip_hours: 24,
         }
     }
 }

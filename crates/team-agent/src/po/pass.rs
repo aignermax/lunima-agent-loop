@@ -159,10 +159,44 @@ pub fn run(ctx: &Ctx, prs: &[PullRequest], issues: &[Issue]) -> RoleResult<Ended
     };
     customer_review(ctx);
     let text = prompt(ctx, &setup.clone.dir, prs, issues)?;
+    let timeout = Duration::from_secs(po.timeout_minutes.max(1) * 60);
+    session(ctx, &setup, text, format!("po_{}", po.repo.replace('/', "_")), po.max_turns, timeout)
+}
+
+/// Turns and time of a merge-only pass: a few `gh` calls per PR and a look at screenshots.
+pub const MERGE_MAX_TURNS: u32 = 40;
+pub const MERGE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// The merge-only prompt for agent PRs that just passed QA.
+pub fn merge_prompt(ctx: &Ctx, ready: &[&PullRequest]) -> Result<String, String> {
+    let po = &ctx.cfg.product_owner;
+    let list = ready.iter().map(|p| format!("- PR #{}: {} (branch {}, head {})", p.number, p.title, p.head.name, p.head.sha)).collect::<Vec<_>>().join("\n");
+    let mut v: HashMap<&str, String> = HashMap::new();
+    v.insert("REPO", po.repo.clone());
+    v.insert("INTEGRATION_BRANCH", po.integration_branch.clone());
+    v.insert("BASE_BRANCH", po.base_branch.clone());
+    v.insert("BLOCKED_LABEL", ctx.cfg.labels.needs_human.clone());
+    v.insert("DATE", chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+    v.insert("READY_PRS", list);
+    ctx.render("po-merge", &v)
+}
+
+/// A merge-only pass between the slots: no customer review, backlog or report.
+pub fn run_merge(ctx: &Ctx, ready: &[&PullRequest]) -> RoleResult<Ended> {
+    let po = &ctx.cfg.product_owner;
+    let setup = match prepare(ctx) {
+        Ok(s) => s,
+        Err(e) => return Ok(Ended::Error(format!("Klon/Branch: {e}"))),
+    };
+    let text = merge_prompt(ctx, ready)?;
+    session(ctx, &setup, text, format!("po-merge_{}", po.repo.replace('/', "_")), MERGE_MAX_TURNS.min(po.max_turns.max(1)), MERGE_TIMEOUT.min(Duration::from_secs(po.timeout_minutes.max(1) * 60)))
+}
+
+fn session(ctx: &Ctx, setup: &RepoSetup, text: String, label: String, max_turns: u32, timeout: Duration) -> RoleResult<Ended> {
+    let po = &ctx.cfg.product_owner;
     let forge = (ctx.forge)(&po.repo);
     let discovery_prs = crate::product_discovery::report::guard_snapshot(forge.as_ref());
     let mut env = ChildEnv::subscription();
-    // a headless session ends with the model's turn: no background tasks, long foreground Bash
     for (k, v) in [("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"), ("BASH_DEFAULT_TIMEOUT_MS", "1800000"), ("BASH_MAX_TIMEOUT_MS", "1800000")] {
         env.set.insert(k.into(), v.into());
     }
@@ -172,10 +206,10 @@ pub fn run(ctx: &Ctx, prs: &[PullRequest], issues: &[Issue]) -> RoleResult<Ended
         prompt: text,
         cwd: setup.clone.dir.clone(),
         model: ctx.cfg.models.product_owner.clone(),
-        max_turns: po.max_turns,
+        max_turns,
         env,
-        label: format!("po_{}", po.repo.replace('/', "_")),
-        max_duration: Some(Duration::from_secs(po.timeout_minutes.max(1) * 60)),
+        label,
+        max_duration: Some(timeout),
         tools: None,
     };
     let result = ctx.llm.run(&job);

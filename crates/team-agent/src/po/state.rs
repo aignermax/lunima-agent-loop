@@ -23,7 +23,18 @@ pub struct PoState {
     pub last_result: String,
     pub last_note: String,
     pub next_due: Option<String>,
+    /// backlog fingerprint (`change::fingerprint`) right after the last full pass that ended ok
+    pub fingerprint: Option<String>,
+    /// when that pass ended
+    pub fingerprint_at: Option<String>,
+    /// merge-only passes today (`merge_passes_per_day`)
+    pub merge_runs_today: u32,
+    /// PR heads (`number@sha`) a merge pass already checked, newest last
+    pub merge_checked: Vec<String>,
 }
+
+/// How many checked PR heads the state keeps.
+const MERGE_CHECKED_KEEP: usize = 200;
 
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
@@ -52,6 +63,7 @@ impl PoState {
         if self.day != today {
             self.day = today;
             self.runs_today = 0;
+            self.merge_runs_today = 0;
         }
     }
 
@@ -71,6 +83,30 @@ impl PoState {
     pub fn finished(&mut self, now: DateTime<Local>, result: &str, note: &str, next_due: Option<DateTime<Local>>) {
         self.last_end = Some(stamp(now));
         self.result(result, note, next_due);
+    }
+
+    /// The backlog after a full pass that ended ok: the next full pass is skipped while it
+    /// stays the same (see `unchanged`).
+    pub fn remember_backlog(&mut self, fingerprint: String, now: DateTime<Local>) {
+        self.fingerprint = Some(fingerprint);
+        self.fingerprint_at = Some(stamp(now));
+    }
+
+    /// `true` while the backlog equals the one after the last ok pass and that pass is less
+    /// than `hours` old (0 = never).
+    pub fn unchanged(&self, fingerprint: &str, now: DateTime<Local>, hours: u64) -> bool {
+        let Some(at) = self.fingerprint_at.as_deref().and_then(team_core::state::parse_time) else { return false };
+        hours > 0 && self.fingerprint.as_deref() == Some(fingerprint) && now - at < chrono::Duration::hours(hours as i64)
+    }
+
+    pub fn merge_checked(&mut self, keys: impl IntoIterator<Item = String>) {
+        for key in keys {
+            if !self.merge_checked.contains(&key) {
+                self.merge_checked.push(key);
+            }
+        }
+        let excess = self.merge_checked.len().saturating_sub(MERGE_CHECKED_KEEP);
+        self.merge_checked.drain(..excess);
     }
 
     /// Records an outcome without a pass (skipped, waiting for another machine …).
@@ -107,5 +143,27 @@ mod tests {
         let mut next = back;
         next.roll_day(mon + chrono::Duration::days(1));
         assert_eq!(next.runs_today, 0);
+    }
+
+    #[test]
+    fn an_unchanged_backlog_is_skipped_for_a_limited_time() {
+        let mon = Local.with_ymd_and_hms(2026, 10, 12, 9, 0, 0).unwrap();
+        let mut s = PoState::default();
+        assert!(!s.unchanged("abc", mon, 24), "no pass yet");
+        s.remember_backlog("abc".into(), mon);
+        assert!(s.unchanged("abc", mon + chrono::Duration::hours(4), 24));
+        assert!(!s.unchanged("abd", mon + chrono::Duration::hours(4), 24), "changed");
+        assert!(!s.unchanged("abc", mon + chrono::Duration::hours(25), 24), "the daily pass still runs");
+        assert!(!s.unchanged("abc", mon + chrono::Duration::hours(1), 0), "0 = never skip");
+    }
+
+    #[test]
+    fn checked_heads_are_kept_once_and_bounded() {
+        let mut s = PoState::default();
+        s.merge_checked(["1@a".to_string(), "1@a".to_string()]);
+        assert_eq!(s.merge_checked, vec!["1@a"]);
+        s.merge_checked((0..MERGE_CHECKED_KEEP + 5).map(|i| format!("{i}@x")));
+        assert_eq!(s.merge_checked.len(), MERGE_CHECKED_KEEP);
+        assert!(!s.merge_checked.contains(&"1@a".to_string()), "oldest dropped first");
     }
 }

@@ -75,6 +75,8 @@ pub const FIELDS: &[Field] = &[
     f("Product Owner", "product_owner.max_turns", "Max. Schritte pro Lauf", N, ""),
     f("Product Owner", "product_owner.customer_command", "Kunden-Review (Befehl)", T, "Leer = aus"),
     f("Product Owner", "product_owner.customer_max_age_hours", "Kunden-Review gültig (Std.)", N, ""),
+    f("Product Owner", "product_owner.merge_passes_per_day", "Merge-Checks nach QA pro Tag", N, "Kurzer Lauf, sobald ein Agent-PR QA bestanden hat; 0 = aus"),
+    f("Product Owner", "product_owner.unchanged_skip_hours", "Unverändert überspringen (Std.)", N, "Voller Lauf entfällt, solange PRs und Issues gleich bleiben; 0 = nie"),
     f("OpenAI API", "providers.openai.base_url", "Responses-Endpoint", T, "OpenAI-kompatible Basis-URL, z. B. https://api.openai.com/v1"),
     f("OpenAI API", "providers.openai.model", "Modell", T, "Erforderlich; muss vom Endpoint unterstützt werden"),
     f("OpenAI API", "providers.openai.key_file", "Key-Datei", T, "Pfad, niemals den API-Key selbst eingeben"),
