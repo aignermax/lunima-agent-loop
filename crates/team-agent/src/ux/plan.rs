@@ -132,7 +132,7 @@ mod tests {
     fn builtin_goals_cover_the_requested_journeys() {
         let g = load_goals("").unwrap();
         let ids: Vec<&str> = g.iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in ["newcomer-first-launch", "design-circuit-from-scratch", "gds-import", "simulation-trust", "learn-logic"] {
+        for id in ["newcomer-first-launch", "design-circuit-from-scratch", "gds-import", "simulation-trust", "learn-interference"] {
             assert!(ids.contains(&id), "missing {id}");
         }
     }

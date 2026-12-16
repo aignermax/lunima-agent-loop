@@ -293,7 +293,8 @@ function Start-Process {{
 }
 
 fn wait_for_file(path: &Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // a cold PowerShell start on the windows-11-arm runners takes more than 10 s at times
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !path.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }

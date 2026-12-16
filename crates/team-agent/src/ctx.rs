@@ -51,10 +51,12 @@ impl Ctx {
         let Some(role) = team_core::chat::role_of_prompt(name) else { return Ok(text) };
         if team_core::chat::strict_output(name) {
             // the verdict block must stay the end of the prompt; read-only, so no commands
-            return Ok(format!("{}\n\n{text}", team_core::chat::prompt_section(&self.paths, role, false).trim()));
+            return Ok(format!("{}{}\n\n{text}", team_core::chat::prompt_section(&self.paths, role, false).trim(), team_core::prompts::CONTEXT_RULES));
         }
         // discovery stages run sandboxed without a shell: memory yes, commands no
-        Ok(text + &team_core::chat::prompt_section(&self.paths, role, role != "product-discovery"))
+        let shell = role != "product-discovery";
+        let rules = if shell { team_core::prompts::CONTEXT_RULES } else { "" };
+        Ok(text + rules + &team_core::chat::prompt_section(&self.paths, role, shell))
     }
     pub fn logs(&self) -> PathBuf {
         self.paths.logs()

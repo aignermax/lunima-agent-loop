@@ -140,7 +140,7 @@ fn work(ctx: &Ctx, setup: &RepoSetup, forge: &dyn Forge, pr: &PullRequest, trigg
     let job = Job {
         policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Feedback, labels: labels(forge, pr, issue_number) },
         repo: setup.repo.clone(),
-        prompt: ctx.render("pr-feedback", &values)?,
+        prompt: ctx.render("pr-feedback", &values)? + &crate::repo_map::section(&setup.clone.dir),
         cwd: setup.clone.dir.clone(),
         model: choice.model.clone(),
         max_turns: ctx.cfg.budgets.pr_feedback_max_turns,

@@ -138,7 +138,7 @@ fn fix(ctx: &Ctx, setup: &RepoSetup, pr: &PullRequest, comments: &[Comment]) -> 
         if ctx.cfg.repo(&setup.repo).is_some_and(|r| r.profile.is_some()) { RoleError::Unavailable(e) } else { RoleError::Failed(e) }
     })?;
     let b = &ctx.cfg.budgets;
-    let job = Job { policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Coder, labels: labels.clone() }, repo: setup.repo.clone(), prompt: ctx.render("qa-fix", &v)?, cwd: wt.clone(), model: choice.model, max_turns: if complex { b.max_turns_complex } else { b.max_turns_regular }, env: choice.env, label: label(&setup.repo, "qafix", pr.number), max_duration: None, tools: None };
+    let job = Job { policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Coder, labels: labels.clone() }, repo: setup.repo.clone(), prompt: ctx.render("qa-fix", &v)? + &crate::repo_map::section(&wt), cwd: wt.clone(), model: choice.model, max_turns: b.retry_max_turns.max(1).min(if complex { b.max_turns_complex } else { b.max_turns_regular }), env: choice.env, label: label(&setup.repo, "qafix", pr.number), max_duration: None, tools: None };
     crate::log::info(&format!("QA-Fix für PR #{} ({})", pr.number, choice.why));
     ctx.llm.run(&job).map_err(|e| match e {
         LlmError::Unavailable(e) => RoleError::Unavailable(e),

@@ -18,6 +18,7 @@ pub mod po;
 pub mod pr_text;
 pub mod product_discovery;
 pub mod qa;
+pub mod repo_map;
 pub mod repos;
 pub mod review;
 pub mod role;

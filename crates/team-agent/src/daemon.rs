@@ -262,13 +262,46 @@ fn blocked(cfg: &TeamConfig, name: &str, paths: &Paths, limit: &UsageLimit) -> O
     }
     // Mixed roles rotate while any project provider is available. Session admission
     // checks the actual endpoint, including Kimi sessions using the Claude executable.
-    (!backends.is_empty() && backends.iter().all(|backend| limits.contains_key(backend)))
-        .then(|| format!("{}-Nutzungslimit", backends.iter().map(|b| b.label()).collect::<Vec<_>>().join("/")))
+    if !backends.is_empty() && backends.iter().all(|backend| limits.contains_key(backend)) {
+        return Some(format!("{}-Nutzungslimit", backends.iter().map(|b| b.label()).collect::<Vec<_>>().join("/")));
+    }
+    drop(limits);
+    paced(cfg, name, &paths.state(), &backends, Local::now())
+}
+
+/// Token pacing: a role whose every backend is the Claude subscription waits while the account
+/// is ahead of its weekly plan (`team_core::usage::hold`). Codex reports no utilisation and is
+/// never paced, so a role that may also use Codex keeps working. QA starts no model.
+fn paced(cfg: &TeamConfig, role: &str, state: &std::path::Path, backends: &[Backend], now: DateTime<Local>) -> Option<String> {
+    if !cfg.pacing.enabled || role == "qa" || backends.is_empty() || !backends.iter().all(|b| *b == Backend::Claude) {
+        return None;
+    }
+    let limits = team_core::usage::load(state);
+    let hold = team_core::usage::hold(limits.get(team_core::usage::CLAUDE)?, now.timestamp(), f64::from(cfg.pacing.reserve_percent) / 100.0)?;
+    let until = chrono::TimeZone::timestamp_opt(&Local, hold.until, 0).single()?;
+    Some(format!("Token-Pacing: {} — neue Arbeit ab {}", hold.reason, until.format("%d.%m. %H:%M")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_only_roles_wait_while_the_week_runs_ahead_of_plan() {
+        let t = tempfile::tempdir().unwrap();
+        let now = Local::now();
+        let ahead = team_core::usage::Limits { observed_at: now.timestamp(), five_hour: None, seven_day: Some(team_core::usage::Window { utilization: 0.6, resets_at: now.timestamp() + 6 * 86400 }) };
+        std::fs::write(t.path().join(team_core::usage::LIMITS_FILE), serde_json::json!({ "claude": ahead }).to_string()).unwrap();
+        let cfg = TeamConfig::default();
+        let reason = paced(&cfg, "coder", t.path(), &[Backend::Claude], now).expect("60 % used one day into the week");
+        assert!(reason.starts_with("Token-Pacing: Wochenbudget zu 60 %"), "{reason}");
+        assert_eq!(paced(&cfg, "coder", t.path(), &[Backend::Claude, Backend::Codex], now), None, "Codex can take the work");
+        assert_eq!(paced(&cfg, "qa", t.path(), &[Backend::Claude], now), None, "QA runs no model");
+        let mut off = cfg.clone();
+        off.pacing.enabled = false;
+        assert_eq!(paced(&off, "coder", t.path(), &[Backend::Claude], now), None);
+        assert_eq!(paced(&cfg, "coder", &t.path().join("none"), &[Backend::Claude], now), None, "no report yet: no pacing");
+    }
 
     struct HeldRole {
         started: std::sync::mpsc::Sender<()>,

@@ -46,6 +46,23 @@ pub fn ensure(wt: &Path) {
     let _ = std::fs::remove_dir_all(wt.join(".codegraph"));
 }
 
+/// [`ensure`] for a long-lived clone that moves to new commits (the PO's): an existing index
+/// is brought up to date with `codegraph sync`, which only re-reads changed files.
+pub fn refresh(dir: &Path) {
+    if !dir.join(".codegraph").is_dir() {
+        ensure(dir);
+        return;
+    }
+    let Some(cli) = which("codegraph") else { return };
+    let mut cmd = command(&cli);
+    cmd.args(["sync", "--quiet"]).arg(dir);
+    match run(cmd, Some(dir), INDEX_TIMEOUT) {
+        Ok(out) if out.ok() => {}
+        Ok(out) => crate::log::warn(&format!("CodeGraph-Sync fehlgeschlagen: {}", out.stderr.trim().chars().take(300).collect::<String>())),
+        Err(e) => crate::log::warn(&format!("CodeGraph-Sync nicht gestartet: {e}")),
+    }
+}
+
 /// Adds the index files to the repository's own `info/exclude` (shared by all worktrees,
 /// unlike a `.gitignore` edit it never shows up in a diff).
 fn exclude_artifacts(wt: &Path) -> Result<(), String> {

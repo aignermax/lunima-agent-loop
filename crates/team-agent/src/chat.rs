@@ -39,7 +39,7 @@ fn describe(role: &str) -> &'static str {
     }
 }
 
-fn model(cfg: &TeamConfig, role: &str) -> String {
+fn model(cfg: &TeamConfig) -> String {
     match cfg.runner.backend {
         Backend::Codex => return cfg.runner.model.clone(),
         Backend::OpenAi => return cfg.providers.openai.model.clone(),
@@ -47,13 +47,8 @@ fn model(cfg: &TeamConfig, role: &str) -> String {
         Backend::Eco => return cfg.providers.eco.model.clone(),
         Backend::Claude => {}
     }
-    let m = &cfg.models;
-    match role {
-        "coder" => m.coder.clone(),
-        "qa" | "pr-feedback" => m.reviewer.clone(),
-        "product-discovery" if !cfg.product_discovery.model.is_empty() => cfg.product_discovery.model.clone(),
-        _ => m.product_owner.clone(),
-    }
+    // answering in the chat needs no premium model; the work sessions keep theirs
+    cfg.models.chat.clone()
 }
 
 /// What the role is doing right now, in words the model can relay.
@@ -179,8 +174,14 @@ pub fn answer(paths: &Paths, role: &str, incoming: &Message) -> Result<String, S
     }
     let logs = paths.logs().join("chat");
     let _ = std::fs::create_dir_all(&logs);
-    let session = team_core::claude::Session { prompt, cwd: paths.root.clone(), model: choice.map(|c| c.model).unwrap_or_else(|| model(&cfg, role)), max_turns: 60, env, settings_file: None, log_file: Some(logs.join(format!("{}_{role}.jsonl", Local::now().format("%Y-%m-%d_%H%M%S")))), inactivity: Duration::from_secs(300), deadline: Some(Duration::from_secs(20 * 60)), on_tick: None, tools: None, memory_guard: false, stop: None };
-    let out = crate::llm::run_session(runner.backend, &session).map_err(|e| e.to_string())?;
+    let session = team_core::claude::Session { prompt, cwd: paths.root.clone(), model: choice.map(|c| c.model).unwrap_or_else(|| model(&cfg)), max_turns: 60, env, settings_file: None, log_file: Some(logs.join(format!("{}_{role}.jsonl", Local::now().format("%Y-%m-%d_%H%M%S")))), inactivity: Duration::from_secs(300), deadline: Some(Duration::from_secs(20 * 60)), on_tick: None, tools: None, memory_guard: false, stop: None };
+    let out = crate::llm::run_session(runner.backend, &session);
+    if runner.backend == Backend::Claude {
+        if let Some(log) = &session.log_file {
+            team_core::usage::observe(&paths.state(), team_core::usage::CLAUDE, log);
+        }
+    }
+    let out = out.map_err(|e| e.to_string())?;
     if let Some(until) = out.usage_limit_until {
         return Err(format!("Claude-Nutzungslimit erreicht — ich antworte ab {} wieder", until.format("%H:%M")));
     }
@@ -508,10 +509,15 @@ mod tests {
         cfg.product_discovery.model = "claude-discovery".into();
         for name in ["", "gpt-test"] {
             cfg.runner.model = name.into();
-            for (role, _) in chat::ROLES {
-                assert_eq!(model(&cfg, role), name, "{role}");
-            }
+            assert_eq!(model(&cfg), name);
         }
+    }
+
+    #[test]
+    fn claude_chat_uses_the_chat_model_not_the_roles_premium_model() {
+        let cfg = TeamConfig::default();
+        assert_eq!(model(&cfg), cfg.models.chat);
+        assert!(!cfg.models.chat.contains("opus"), "chat answers need no premium model");
     }
 
     #[test]

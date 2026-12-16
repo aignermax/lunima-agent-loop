@@ -273,7 +273,7 @@ pub fn prompt_section(paths: &Paths, role: &str, commands: bool) -> String {
 /// Prompts that end in a strictly parsed output block: the team section goes in front of
 /// them, not after the block, and they get no commands (read-only reviewers).
 pub fn strict_output(name: &str) -> bool {
-    matches!(name, "reviewer" | "qa-review")
+    name == "reviewer"
 }
 
 /// The role a prompt template belongs to (`None`: a prompt that isn't one role's).
@@ -282,7 +282,7 @@ pub fn role_of_prompt(name: &str) -> Option<&'static str> {
         n if n.starts_with("coder-") || n == "reviewer" || n == "qa-fix" => "coder",
         n if n.starts_with("qa-") => "qa",
         "pr-feedback" => "pr-feedback",
-        "po-owner" => "product-owner",
+        "po-owner" | "po-merge" => "product-owner",
         n if n.starts_with("discovery-") => "product-discovery",
         _ => return None,
     })
@@ -385,7 +385,7 @@ mod tests {
     fn prompts_map_to_roles() {
         assert_eq!(role_of_prompt("coder-initial"), Some("coder"));
         assert_eq!(role_of_prompt("reviewer"), Some("coder"));
-        assert_eq!(role_of_prompt("qa-review"), Some("qa"));
+        assert_eq!(role_of_prompt("qa-fix"), Some("coder"));
         assert_eq!(role_of_prompt("po-owner"), Some("product-owner"));
         assert_eq!(role_of_prompt("discovery-scout"), Some("product-discovery"));
         assert_eq!(role_of_prompt("unknown"), None);

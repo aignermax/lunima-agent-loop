@@ -24,16 +24,16 @@
     "success": "A newcomer can discover an example, run it and distinguish a meaningful result from an empty or failed simulation."
   },
   {
-    "id": "learn-logic",
+    "id": "learn-interference",
     "persona": "Jonas",
-    "goal": "As a NAND-game learner new to photonics, find a small logic example, change inputs and watch the signal compute an output. Explain one gate's behavior and find help for one unfamiliar physics concept.",
-    "success": "The learner can connect input, light/signal propagation and output without prior photonics knowledge. Help explains the concept concisely without covering the work."
+    "goal": "As a learner new to photonics, find a small interferometer example (an MZI or a ring), change a phase or coupling setting and watch how the light at the outputs changes. Explain why the output power moves and find help for one unfamiliar physics concept.",
+    "success": "The learner can connect input, interference and output without prior photonics knowledge. Help explains the concept concisely without covering the work."
   },
   {
-    "id": "compose-logic",
+    "id": "compose-circuit",
     "persona": "Jonas",
-    "goal": "Explore how a small gate becomes a reusable part of a larger circuit, such as an adder or register, using a bundled example and the current hierarchy tools. Make a small reversible change and inspect its effect. Identify the next achievable learning step.",
-    "success": "Composition and hierarchy are discoverable, the effect of the change is understandable, and current capabilities are distinguishable from future computer/assembly ambitions. Do not require an unshipped full CPU."
+    "goal": "Explore how a small analog building block (for example an MZI) becomes a reusable part of a larger linear circuit, such as a mesh or a filter bank, using a bundled example and the current hierarchy tools. Make a small reversible change and inspect its effect. Identify the next achievable learning step.",
+    "success": "Composition and hierarchy are discoverable, the effect of the change is understandable, and current capabilities are distinguishable from future ambitions. Lunima is linear, analog photonics only: do not expect digital logic gates or nonlinear optics."
   },
   {
     "id": "manufacturing-path",

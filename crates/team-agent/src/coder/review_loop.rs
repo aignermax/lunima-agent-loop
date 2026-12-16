@@ -59,7 +59,7 @@ fn reviewer_model(ctx: &Ctx, repo: &str, issue: &Issue) -> String {
 
 /// The reviewer always runs on the subscription; a crash counts as BLOCKING (fail-safe).
 fn reviewer(ctx: &Ctx, repo: &str, issue: &Issue, pr: &PullRequest, wt: &Path) -> RoleResult<Verdict> {
-    let mut text = prompt::reviewer(ctx, issue, pr.number, &pr.head.name, &pr.base.name)?;
+    let mut text = prompt::reviewer(ctx, issue, pr.number, &pr.head.name, &pr.base.name, &prompt::diff_stat(wt, &pr.base.name))?;
     if pr.body.as_deref().is_some_and(|b| b.contains(super::finish::UNFINISHED)) {
         text.push_str(&format!("
 
@@ -83,8 +83,9 @@ fn retry(ctx: &Ctx, setup: &RepoSetup, issue: &Issue, state: &mut SessionState, 
         if ctx.cfg.repo(&setup.repo).is_some_and(|r| r.profile.is_some()) { RoleError::Unavailable(e) } else { RoleError::Failed(e) }
     })?;
     let b = &ctx.cfg.budgets;
-    let max_turns = if prompt::is_complex(ctx, issue) { b.max_turns_complex } else { b.max_turns_regular };
-    let job = Job { policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Coder, labels: labels.clone() }, repo: setup.repo.clone(), prompt: prompt::retry(ctx, issue, &state.branch_name, blocking)?, cwd: wt.to_path_buf(), model: choice.model, max_turns, env: choice.env, label: label(&setup.repo, "retry", issue.number), max_duration: None, tools: None };
+    // a retry fixes named findings; it gets a fraction of a full session's turns
+    let max_turns = b.retry_max_turns.max(1).min(if prompt::is_complex(ctx, issue) { b.max_turns_complex } else { b.max_turns_regular });
+    let job = Job { policy: crate::llm::PolicyRequest { role: team_core::project::SessionRole::Coder, labels: labels.clone() }, repo: setup.repo.clone(), prompt: prompt::retry(ctx, issue, &state.branch_name, blocking, &prompt::diff_stat(wt, &pr.base.name))?, cwd: wt.to_path_buf(), model: choice.model, max_turns, env: choice.env, label: label(&setup.repo, "retry", issue.number), max_duration: None, tools: None };
     crate::log::info(&format!("#{}: Nachbesserung nach Review (Runde {round})", issue.number));
     let out = ctx.llm.run(&job)?;
     state.add_session(out.num_turns, out.usage.total(), out.estimated_cost());

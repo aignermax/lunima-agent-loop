@@ -151,15 +151,19 @@ pub struct Models {
     pub coder: String,
     /// complex issues and the claudeapi label
     pub premium: String,
+    /// the one code review per PR (runs the `code-review` skill): Sonnet is enough
     pub reviewer: String,
     pub reviewer_critical: String,
     pub product_owner: String,
+    /// answers in the team chat (every role)
+    pub chat: String,
 }
 
 impl Default for Models {
     fn default() -> Self {
         let opus = "claude-opus-5-5".to_string();
-        Self { coder: opus.clone(), premium: opus.clone(), reviewer: opus.clone(), reviewer_critical: opus.clone(), product_owner: opus }
+        let sonnet = "claude-sonnet-5-5".to_string();
+        Self { coder: opus.clone(), premium: opus.clone(), reviewer: sonnet.clone(), reviewer_critical: sonnet.clone(), product_owner: opus, chat: sonnet }
     }
 }
 
@@ -221,6 +225,8 @@ pub struct Budgets {
     pub max_review_rounds_complex: u32,
     pub max_qa_fix_rounds: u32,
     pub reviewer_max_turns: u32,
+    /// turns of a session that fixes named review findings (capped by the issue's own turns)
+    pub retry_max_turns: u32,
     pub pr_feedback_max_rounds: u32,
     pub pr_feedback_max_turns: u32,
     /// coder sessions per issue (continuations after max turns)
@@ -256,6 +262,7 @@ impl Default for Budgets {
             max_review_rounds_complex: 2,
             max_qa_fix_rounds: 2,
             reviewer_max_turns: 80,
+            retry_max_turns: 60,
             pr_feedback_max_rounds: 3,
             pr_feedback_max_turns: 120,
             max_sessions: 60,
@@ -306,6 +313,12 @@ pub struct ProductOwner {
     pub customer_max_age_hours: u32,
     /// time budget of the customer command (desktop reviews + checkout/build per review)
     pub customer_timeout_minutes: u64,
+    /// short merge-only passes per machine and day, started as soon as an agent PR has passed
+    /// QA instead of waiting for the next slot (0 = off: only the interval passes merge)
+    pub merge_passes_per_day: u32,
+    /// a full pass is skipped while open PRs and issues are unchanged since the last one,
+    /// at most this long (hours; 0 = never skip): the daily kill review still runs
+    pub unchanged_skip_hours: u64,
 }
 
 impl Default for ProductOwner {
@@ -322,6 +335,8 @@ impl Default for ProductOwner {
             customer_command: String::new(),
             customer_max_age_hours: 24,
             customer_timeout_minutes: 95,
+            merge_passes_per_day: 12,
+            unchanged_skip_hours: 24,
         }
     }
 }
@@ -461,13 +476,31 @@ pub struct TeamConfig {
     pub ux_review: UxReview,
     pub product_discovery: ProductDiscovery,
     pub resources: Resources,
+    /// spreading the subscription's weekly budget up to its reset (`usage::hold`)
+    pub pacing: Pacing,
     /// `@agent` comments on PRs trigger the PR-feedback role
     pub pr_feedback_marker: String,
 }
 
+/// `[pacing]`: new Claude work waits while the account is ahead of an even spend of its
+/// weekly limit, so the budget lasts until the reset and a reserve stays for interactive use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pacing {
+    pub enabled: bool,
+    /// share of the weekly limit (percent) the agents leave unused at the reset
+    pub reserve_percent: u32,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self { enabled: true, reserve_percent: 15 }
+    }
+}
+
 impl Default for TeamConfig {
     fn default() -> Self {
-        Self { runner: Runner::default(), machine: machine_name(), poll_seconds: 15, roles: Roles::default(), repos: Vec::new(), discovery: Discovery::default(), labels: Labels::default(), models: Models::default(), providers: Providers::default(), budgets: Budgets::default(), product_owner: ProductOwner::default(), ux_review: UxReview::default(), product_discovery: ProductDiscovery::default(), resources: Resources::default(), pr_feedback_marker: "@agent".into() }
+        Self { runner: Runner::default(), machine: machine_name(), poll_seconds: 15, roles: Roles::default(), repos: Vec::new(), discovery: Discovery::default(), labels: Labels::default(), models: Models::default(), providers: Providers::default(), budgets: Budgets::default(), product_owner: ProductOwner::default(), ux_review: UxReview::default(), product_discovery: ProductDiscovery::default(), resources: Resources::default(), pacing: Pacing::default(), pr_feedback_marker: "@agent".into() }
     }
 }
 

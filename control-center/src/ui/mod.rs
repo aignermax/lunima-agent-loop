@@ -12,6 +12,7 @@ pub mod rules;
 pub mod settings;
 pub mod setup;
 pub mod team;
+pub mod tokens;
 mod message_text;
 pub mod theme;
 pub mod widgets;

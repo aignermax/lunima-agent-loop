@@ -154,6 +154,7 @@ creates `team.toml` with one click.*
 | **Übersicht** | Traffic light + headline, today's counters, next scheduled run, **health checks** with one-click fixes, recent runs |
 | **Aktivität** | Every PO pass: issues created, PRs merged, labels, comments (with links), final report, duration, cost |
 | **GitHub** | Newest issues (flags new ones **without** the task label), open PRs (flags wrong base branch) |
+| **Tokens** | Claude's 5-hour / 7-day limit against the pacing plan, tokens per role (today, 7, 28 days) and what they went to |
 | **Einstellungen** | Form over `agent-loop.json` (unknown keys preserved), schedule on/off, "start with Windows" |
 | **Regeln** | Edit `prompts/owner.md` / `worker.md` (disk overrides the built-in prompts), restore defaults |
 | **Protokolle** | Raw logs incl. the loop's console mirror `logs/loop-<date>.log` (real error behind a failed run) |
@@ -170,9 +171,11 @@ run PO now / quit. Closing the window keeps the app in the tray.
 lunima-po.exe                          # data folder: LUNIMA_TEAM_HOME, else %LOCALAPPDATA%\lunima-team
 lunima-po.exe --home C:\path\to\data    # explicit data folder
 lunima-po.exe --tray                   # start hidden (what "start with Windows" uses)
-lunima-po.exe --page activity          # open a page: overview|team|projects|activity|github|discovery|settings|rules|logs|setup
+lunima-po.exe --page activity          # open a page: overview|team|projects|activity|github|discovery|tokens|settings|rules|logs|setup
 lunima-po.exe --page team --screenshot team.png   # render the page, save the window as PNG, quit
 ```
+
+![Control Center: tokens per role and the weekly limit against the pacing plan](docs/screenshots/control-center-tokens.png)
 
 Build: `cargo build --release --manifest-path control-center/Cargo.toml` (tests: `cargo test`).
 Rendering uses wgpu (DirectX 12 on Windows) — Windows-on-ARM GPUs have no OpenGL 2+.
@@ -232,11 +235,12 @@ first and the baseline winning ties. A failing baseline or older PR cannot keep
 later PRs waiting indefinitely, even with a one-review budget.
 
 The bundled goals in `tools/ux-tester/customer_scenarios.json` cover Ingrid's first
-use, Jonas learning and composing logic, Peter editing precisely and inspecting
+use, Jonas learning interference and composing an analog circuit, Peter editing precisely and inspecting
 the manufacturing path, and a design coherence review. The customer reads a brief
 derived from issue #537's latest North star and the integration commit's
-`docs/ROADMAP.md` and `docs/PERSONAS.md`: education-first **NAND2TETRIS for photonics**,
-gates → circuits → systems, visible computation and eventual fabrication.
+`docs/ROADMAP.md` and `docs/PERSONAS.md`: education-first **linear, analog photonics**
+(interference, couplers, MZIs → meshes and matrix operations), visible light propagation and
+eventual fabrication. Optical digital logic and nonlinear optics are out of scope.
 The complete versioned sources are saved in `state/customer/strategy.json`; their
 fingerprint participates in acceptance identity. Unavailable sources block the
 cycle, and source changes during a run invalidate its acceptance. The customer
@@ -430,7 +434,7 @@ overrides project routing or permits a company project to use third-party APIs.
 The project choices are:
 
 - **Claude**: subscription and Claude role models; `eco` cannot enable Kimi.
-- **Codex (ChatGPT-Abo)**: Codex for coder, reviewer, QA review, PR feedback,
+- **Codex (ChatGPT-Abo)**: Codex for coder, reviewer, PR feedback,
   Product Owner and discovery; labels cannot switch it to another provider.
 - **Kimi (OpenRouter)** and **nur Kimi**: existing coder routing, including the
   existing `claudeapi`/`complex` label rules and subscription reviewers. Only
@@ -459,17 +463,15 @@ The Anthropic-based nightly desktop tester is disabled for Codex/OpenAI projects
 its team chat uses the separately configured chat runner. External commands such
 as `product_owner.customer_command` retain their own provider configuration.
 
-The bundled commit-comment check also runs under Codex: a native PostToolUse
-hook starts an independent read-only review using the selected model/provider.
-It requires Node.js and Codex CLI 0.169.0; it does not call Claude or modify
-global hook settings. Findings ask the worker to remove unnecessary comments
-and amend the commit. See [hook behavior and validation](crates/team-core/assets/codex-hooks.md).
+Comment hygiene is part of the single code review; there is no separate
+comment hook any more. Under Codex only the CI-gate hook runs (Node.js, Codex
+CLI 0.169.0). See [hook behavior and validation](crates/team-core/assets/codex-hooks.md).
 
 Restricted discovery sessions have no shell or personal connectors. Existing
 discovery Markdown/JSON/TOML/text files and prepared `.discovery` context are
 supplied in a bounded local snapshot; editing uses `apply_patch`. Context above
-1 MB is rejected explicitly. Codex sessions also receive an instruction to
-honor the repository's `CLAUDE.md` alongside `AGENTS.md`.
+1 MB is rejected explicitly. Codex loads `AGENTS.md` and falls back to
+`CLAUDE.md` (`project_doc_fallback_filenames`).
 The global Claude SessionStart memory behavior is retained by loading the current
 user's `~/.claude/memory/*.md` notes directly (up to 256 KB). The wmux terminal
 telemetry hooks are not installed in the background runner.

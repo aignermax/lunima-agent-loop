@@ -1,5 +1,5 @@
 //! QA role: verifies agent PRs (`Agent:` title) by running the repo's build/test commands
-//! from `.agent.toml` on the PR branch, optionally plus a read-only Claude review, and
+//! from `.agent.toml` on the PR branch (no LLM: the coder's reviewer is the only code review), and
 //! labels the PR `qa-passed` / `qa-failed` with a `[qa-agent]` verdict comment.
 //!
 //! One PR per cycle. Claims run under a GitHub-side lock (`claim::Locks`) so two machines
@@ -141,8 +141,8 @@ impl Qa {
             crate::log::error(&format!("{} PR #{n}: checkout fehlgeschlagen — übersprungen bis zum nächsten Push: {e}", setup.repo));
             return Ok(Outcome::Unverifiable);
         }
-        let (steps, note, review) = match ProjectConfig::load(&setup.clone.dir) {
-            Err(e) => (vec![StepResult::failure(".agent.toml", &e)], None, None),
+        let (steps, note) = match ProjectConfig::load(&setup.clone.dir) {
+            Err(e) => (vec![StepResult::failure(".agent.toml", &e)], None),
             Ok(cfg) if !cfg.enabled("qa") => {
                 crate::log::info(&format!("{} PR #{n}: QA in .agent.toml nicht aktiviert — übersprungen", setup.repo));
                 Self::release(ctx, setup, n, None);
@@ -150,24 +150,12 @@ impl Qa {
             }
             Ok(cfg) => {
                 let steps = steps::run_steps(&cfg, &setup.clone.dir);
-                let mechanical = steps::mechanical_passed(&steps);
                 let note = (!steps.iter().any(StepResult::ran)).then_some(NO_COMMANDS);
-                let review = if mechanical && cfg.qa_review_enabled {
-                    match verdict::review(ctx, &setup.repo, pr, &setup.clone.dir) {
-                        Ok((v, _model)) => Some(v),
-                        Err(e) => {
-                            Self::release(ctx, setup, n, None);
-                            return Err(e);
-                        }
-                    }
-                } else {
-                    None
-                };
-                (steps, note, review)
+                (steps, note)
             }
         };
-        let passed = steps::mechanical_passed(&steps) && !review.as_ref().is_some_and(|v| v.is_blocking());
-        let body = verdict::comment(passed, &steps, note, review.as_ref());
+        let passed = steps::mechanical_passed(&steps);
+        let body = verdict::comment(passed, &steps, note);
         if let Err(e) = setup.forge.comment(n, &body) {
             crate::log::warn(&format!("QA-Kommentar an PR #{n} fehlgeschlagen: {e}"));
         }

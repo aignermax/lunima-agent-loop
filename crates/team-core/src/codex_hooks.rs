@@ -1,27 +1,17 @@
-//! Per-run Codex CI merge gate and commit-comment review (Codex CLI 0.169.0+).
+//! Per-run Codex CI merge gate (Codex CLI 0.169.0+). The former commit-comment review hook
+//! is gone: the coder's reviewer is the only code review of a PR.
 //!
 //! Requires Node.js and Codex on PATH. The caller adds each returned value with
 //! `-c` and registers this module in `lib.rs`. Do not pass the broad hook-trust
 //! bypass: the overrides trust only this embedded definition for this run.
 //! No global configuration or installed asset files are changed.
 
-/// Returns TOML CLI overrides enabling an independent, read-only Codex comment review.
-///
-/// The embedded hook invokes the event's active model. Review failure and findings
-/// become blocking PostToolUse feedback; they cannot undo an already-created commit.
+/// Returns TOML CLI overrides enabling the CI merge gate (a PreToolUse command hook, no model).
 /// Existing hooks in other config layers still run, per Codex's merge semantics.
 pub fn config_overrides() -> Vec<String> {
     let mut overrides = vec!["features.hooks=true".to_owned()];
     let mut states = Vec::new();
     for (event, event_key, payload, trust_json, timeout, status) in [
-        (
-            "PostToolUse",
-            "post_tool_use",
-            include_str!("../assets/codex-comment-hook.b64"),
-            include_str!("../assets/codex-hook-trust.json"),
-            300,
-            "Checking commit comments with Codex",
-        ),
         (
             "PreToolUse",
             "pre_tool_use",
@@ -64,26 +54,18 @@ mod tests {
         let overrides = config_overrides();
         let config: toml::Value = overrides.join("\n").parse().unwrap();
         assert_eq!(config["features"]["hooks"].as_bool(), Some(true));
-        let group = &config["hooks"]["PostToolUse"][0];
-        assert_eq!(group["matcher"].as_str(), Some("^Bash$"));
-        let hook = &group["hooks"][0];
-        assert_eq!(hook["type"].as_str(), Some("command"));
-        assert_eq!(hook["timeout"].as_integer(), Some(300));
-        assert!(hook["command"].as_str().unwrap().len() < 8000);
+        assert!(config["hooks"].get("PostToolUse").is_none(), "no per-commit review hook");
+        assert_eq!(config["hooks"]["PreToolUse"][0]["matcher"].as_str(), Some("^Bash$"));
         let gate = &config["hooks"]["PreToolUse"][0]["hooks"][0];
         assert_eq!(gate["timeout"].as_integer(), Some(30));
         assert!(gate["command"].as_str().unwrap().len() < 8000);
-        assert_eq!(config["hooks"]["state"].as_table().unwrap().len(), 2);
+        assert_eq!(config["hooks"]["state"].as_table().unwrap().len(), 1);
     }
 
     #[test]
     #[ignore = "Requires Node.js; run explicitly when validating Codex hook assets"]
     fn embedded_payload_matches_reviewed_source() {
         for (payload, source) in [
-            (
-                include_str!("../assets/codex-comment-hook.b64"),
-                include_bytes!("../assets/codex-comment-hook.cjs").as_slice(),
-            ),
             (
                 include_str!("../assets/codex-ci-gate.b64"),
                 include_bytes!("../assets/codex-ci-gate.cjs").as_slice(),

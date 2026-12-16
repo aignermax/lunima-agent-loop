@@ -207,33 +207,6 @@ impl ClaudeCli {
         Ok(choice)
     }
 
-    fn settings(&self, choice: &team_core::provider::Choice) -> Result<PathBuf, LlmError> {
-        if !choice.env.set.contains_key("ANTHROPIC_BASE_URL") {
-            return Ok(self.settings_file.clone());
-        }
-        let mut settings: serde_json::Value = serde_json::from_str(claude::HOOK_SETTINGS).map_err(|e| LlmError::Failed(e.to_string()))?;
-        if let Some(groups) = settings["hooks"]["PostToolUse"].as_array_mut() {
-            for group in groups {
-                if let Some(hooks) = group["hooks"].as_array_mut() {
-                    for hook in hooks {
-                        if hook["type"] == "agent" {
-                            hook["model"] = choice.model.clone().into();
-                        }
-                    }
-                }
-            }
-        }
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        choice.model.hash(&mut hash);
-        let path = self.settings_file.with_file_name(format!("claude-settings-api-{:x}.json", hash.finish()));
-        let text = serde_json::to_string(&settings).map_err(|e| LlmError::Failed(e.to_string()))?;
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(&text) {
-            team_core::state::write_atomic(&path, text.as_bytes()).map_err(|e| LlmError::Failed(e.to_string()))?;
-        }
-        Ok(path)
-    }
-
     fn deadline(&self, job: &Job) -> Option<Duration> {
         if self.profiled(job) {
             let budgets = team_core::project::budgets_for(&self.cfg, &job.repo);
@@ -267,7 +240,7 @@ impl ClaudeCli {
             choice.env.set.insert(key.into(), effort.as_str().into());
         }
         crate::log::info(&format!("{} · Modell {}", choice.why, if choice.model.is_empty() { "CLI-Standard" } else { &choice.model }));
-        let settings_file = self.settings(&choice)?;
+        let settings_file = self.settings_file.clone();
         let hb = self.heartbeat.clone();
         let tick = move || {
             if let Some(h) = &hb {
@@ -277,7 +250,7 @@ impl ClaudeCli {
         let log_file = self.logs_dir.join(format!("{}_{}.jsonl", Local::now().format("%Y-%m-%d_%H%M%S"), job.label));
         let inactivity = if self.profiled(job) { Duration::from_secs(team_core::project::budgets_for(&self.cfg, &job.repo).inactivity_minutes.max(1).saturating_mul(60)) } else { self.inactivity };
         let session = Session {
-            prompt: job.prompt.clone(),
+            prompt: format!("{}{}", guide_note(backend, &job.cwd), job.prompt),
             cwd: job.cwd.clone(),
             model: choice.model,
             max_turns: job.max_turns,
@@ -289,7 +262,7 @@ impl ClaudeCli {
                 env
             },
             settings_file: Some(settings_file),
-            log_file: Some(log_file),
+            log_file: Some(log_file.clone()),
             // long foreground commands are allowed up to the hard limit
             inactivity: job.max_duration.map_or(inactivity, |d| d.max(inactivity)),
             deadline: self.deadline(job),
@@ -298,7 +271,17 @@ impl ClaudeCli {
             memory_guard: true,
             stop,
         };
-        let out = run_session(backend, &session).map_err(|e| LlmError::Failed(e.to_string()))?;
+        let out = run_session(backend, &session);
+        // a CLI that failed before its first event leaves an empty log: nothing to read there
+        if std::fs::metadata(&log_file).is_ok_and(|m| m.len() == 0) {
+            let _ = std::fs::remove_file(&log_file);
+        }
+        if backend == Backend::Claude {
+            if let Some(state) = self.settings_file.parent() {
+                team_core::usage::observe(state, team_core::usage::CLAUDE, &log_file);
+            }
+        }
+        let out = out.map_err(|e| LlmError::Failed(e.to_string()))?;
         if let Some(until) = out.usage_limit_until {
             return Err(LlmError::UsageLimit(backend, until));
         }
@@ -306,9 +289,45 @@ impl ClaudeCli {
     }
 }
 
+/// The prompts say the repository's guide is already in the context. Claude Code loads only
+/// `CLAUDE.md`, Codex `AGENTS.md` (and `CLAUDE.md` when that is missing, see
+/// `codex::args`); a guide the backend does not load gets one line asking to read it.
+pub fn guide_note(backend: Backend, cwd: &std::path::Path) -> String {
+    let read = |name: &str| std::fs::read_to_string(cwd.join(name)).ok();
+    let (agents, claude) = (read("AGENTS.md"), read("CLAUDE.md"));
+    let (loaded, other, other_name) = match backend {
+        Backend::Codex | Backend::OpenAi => (agents.as_ref().or(claude.as_ref()), if agents.is_some() { claude.as_ref() } else { None }, "CLAUDE.md"),
+        Backend::Claude | Backend::Openrouter | Backend::Eco => (claude.as_ref(), agents.as_ref(), "AGENTS.md"),
+    };
+    let Some(other) = other else { return String::new() };
+    // a guide that imports or names the other one (`@AGENTS.md`) already covers it
+    if loaded.is_some_and(|g| g.contains(other_name)) || other.trim().is_empty() {
+        return String::new();
+    }
+    format!("Read `{other_name}` first: it is part of this repository's guide and your CLI does not load it automatically.\n\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guide_the_backend_does_not_load_is_named_once() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        assert_eq!(guide_note(Backend::Claude, d), "", "no guide at all");
+        std::fs::write(d.join("CLAUDE.md"), "rules").unwrap();
+        assert_eq!(guide_note(Backend::Claude, d), "");
+        assert_eq!(guide_note(Backend::Codex, d), "", "Codex falls back to CLAUDE.md");
+        std::fs::write(d.join("AGENTS.md"), "agent rules").unwrap();
+        assert!(guide_note(Backend::Claude, d).contains("`AGENTS.md`"), "Claude does not load AGENTS.md");
+        assert!(guide_note(Backend::Codex, d).contains("`CLAUDE.md`"), "Codex loads AGENTS.md only, no fallback then");
+        std::fs::write(d.join("CLAUDE.md"), "@AGENTS.md").unwrap();
+        assert_eq!(guide_note(Backend::Claude, d), "", "CLAUDE.md imports AGENTS.md");
+        std::fs::remove_file(d.join("CLAUDE.md")).unwrap();
+        assert!(guide_note(Backend::Claude, d).contains("`AGENTS.md`"));
+        assert_eq!(guide_note(Backend::Codex, d), "");
+    }
 
     #[test]
     fn codex_uses_runner_model_clean_auth_and_a_hard_deadline() {
@@ -328,7 +347,6 @@ mod tests {
         for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"] {
             assert!(env.remove.contains(&key.into()));
         }
-        assert_eq!(cli.settings(&cli.choice(&job).unwrap()).unwrap(), cli.settings_file);
         assert_eq!(env.set["LUNIMA_ROLE"], "product-discovery");
         assert!(env.remove.contains(&"OPENAI_API_KEY".into()));
         assert_eq!(cli.deadline(&job), Some(Duration::from_secs(7200)));
@@ -449,7 +467,5 @@ mod api_tests {
         assert_eq!(choice.env.set["GH_CONFIG_DIR"], "empty-gh");
         assert_eq!(choice.env.set["ANTHROPIC_AUTH_TOKEN"], "test-key");
         assert!(choice.env.remove.contains(&"GH_TOKEN".into()));
-        let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cli.settings(&choice).unwrap()).unwrap()).unwrap();
-        assert_eq!(settings["hooks"]["PostToolUse"][0]["hooks"][0]["model"], "kimi-test");
     }
 }

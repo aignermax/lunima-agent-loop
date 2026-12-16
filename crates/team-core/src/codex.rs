@@ -51,6 +51,8 @@ fn args_for(s: &Session, api_url: Option<&str>) -> Vec<String> {
         "web_search=\"live\"",
         "model_auto_compact_token_limit=200000",
         "tool_output_token_limit=12000",
+        // the repository's guide is in every session's context, also in repos with only CLAUDE.md
+        "project_doc_fallback_filenames=[\"CLAUDE.md\"]",
     ] {
         a.extend(["-c".into(), setting.into()]);
     }
@@ -316,6 +318,11 @@ mod tests {
         ] {
             assert!(a.windows(2).any(|x| x == ["-c", setting]), "{setting}");
         }
+    }
+
+    #[test]
+    fn claude_md_is_the_guide_when_a_repo_has_no_agents_md() {
+        assert!(args(&session(".".into())).windows(2).any(|x| x == ["-c", "project_doc_fallback_filenames=[\"CLAUDE.md\"]"]));
     }
 
     #[test]
