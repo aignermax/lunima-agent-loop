@@ -90,6 +90,27 @@ fn transcript(history: &[Message], role: &str) -> String {
         .join("\n")
 }
 
+/// The walkthrough Max started in this chat within the last day, as a prompt section.
+fn walkthrough_section(paths: &Paths, cfg: &TeamConfig, role: &str, incoming: &Message) -> String {
+    if incoming.from != MAX {
+        return String::new();
+    }
+    let all = chat::read(paths, role);
+    let latest = std::iter::once(incoming).chain(all.iter().rev()).find(|m| m.from == MAX && !m.agenda.is_empty());
+    let Some(start) = latest.filter(|m| m.time().is_some_and(|t| Local::now() - t < chrono::Duration::hours(chat::WALKTHROUGH_HOURS))) else {
+        return String::new();
+    };
+    walkthrough_guide(&start.agenda, start.at.get(..16).unwrap_or(&start.at), &cfg.labels.needs_human)
+}
+
+/// How to go through Max's waiting items with him, one at a time.
+pub(crate) fn walkthrough_guide(agenda: &[chat::AgendaItem], started: &str, needs_human: &str) -> String {
+    let items = agenda.iter().map(|i| format!("- #{} ({}) {} — {}", i.number, i.reason, i.title, i.url)).collect::<Vec<_>>().join("\n");
+    format!(
+        "## Going through Max's open items with him (started {started})\nMax pressed \"Gemeinsam durchgehen\" in the Control Center: these items wait for him and he finds them hard to judge on his own (long threads, team jargon). Be the assistant at his side and go through them one at a time, in this order:\n{items}\n\nFor each item:\n1. Read it completely before you say anything: `gh issue view <n> -R <owner/repo> --comments` or `gh pr view <n> -R <owner/repo> --comments`, for a PR also `gh pr checks` and a skim of `gh pr diff`; open the linked issues, files and reports that matter. The repository is in the link.\n2. Explain it in German, plainly, without team jargon (say what a \"worker PR\", a \"data point\" or an experiment ID means if it matters), in at most about 12 lines with these bold headings: **Worum es geht** (1–2 sentences) · **Stand** (what happened, what is blocked) · **Deine Entscheidung** (the exact question) · **Optionen** (2–3, each with its consequence) · **Meine Empfehlung** (with the reason). Link the item. End with one concrete question.\n3. Wait for his answer. Never act on an item before he has decided it.\n4. Carry out exactly what he decided, then confirm it in one line with the link:\n   - Comment the decision on the item in English, starting with \"Decision by Max (via Control Center):\".\n   - Discovery approvals (label `discovery-approval`): add the label `approved` or `declined`, only on his explicit yes or no.\n   - When the team should go on with the item, remove `{needs_human}` (and re-add the task label if the coder should pick it up again).\n   - A pull request: merge only when he explicitly says so and its checks are green; changes he wants go as a PR comment starting with `@agent`, so PR feedback implements them.\n   - Close only when he says so. \"Später\" or \"überspringen\" leaves the item untouched.\n5. Go straight on to the next item in the same reply. When several items belong together (e.g. an interview and its approval), say so and offer to decide them together.\n6. After the last item, or when he stops, list what was decided, one line per item (skipped ones too).\nAn item is already done when it carries a \"Decision by Max (via Control Center)\" comment newer than the start of this walkthrough or is closed; the conversation above may be shorter than the walkthrough. When Max clearly talks about something else or has ended the walkthrough, answer that and leave the agenda alone.\n\n"
+    )
+}
+
 /// The prompt for one answer of `role` to `incoming` (from Max or a teammate).
 pub fn persona_prompt(paths: &Paths, cfg: &TeamConfig, role: &str, history: &[Message], incoming: &Message) -> String {
     let from_max = incoming.from == MAX;
@@ -134,7 +155,7 @@ Your job in the team: {job}\n\n\
 - Extra tasks: quick ones (look something up, review a piece of code, search this computer) you do right here. Real development work becomes a GitHub issue with the label `{task}` in the right repository, so the normal pipeline picks it up; tell the product owner with a note. Don't change repository code from the chat.\n\
 - Your regular work continues in parallel; this chat is a separate session. Don't start builds or test runs from the chat: the machine's memory belongs to the real work. Reading code, logs and GitHub is fine.\n\
 - Never print secrets or keys.\n\n\
-## Conversation so far (oldest first)\n{history}\n\n\
+{walkthrough}## Conversation so far (oldest first)\n{history}\n\n\
 ## New message\n{who}: {text}\n",
         memory_note = memory_note,
         label = chat::label(role),
@@ -149,6 +170,7 @@ Your job in the team: {job}\n\n\
         state = paths.state().display(),
         howto = chat::howto(role),
         task = cfg.labels.task,
+        walkthrough = walkthrough_section(paths, cfg, role, incoming),
         history = if history.is_empty() { "(none)".into() } else { transcript(history, role) },
         who = chat::label(&incoming.from),
         text = chat::one_block(&incoming.text),
@@ -567,5 +589,34 @@ mod tests {
         assert!(prompt.contains("switched OFF"), "the PO is off by default and must know it");
         assert!(prompt.contains("PR 12 wartet") && prompt.contains("Bist du aktiv?"));
         assert!(prompt.contains("config set") && prompt.contains("chat remember --role product-owner"));
+        assert!(!prompt.contains("Going through Max's open items"), "no walkthrough was started");
+    }
+
+    #[test]
+    fn a_walkthrough_guides_the_product_owner_until_it_is_a_day_old() {
+        let (_t, p) = home();
+        let cfg = TeamConfig::default();
+        let item = |n| chat::AgendaItem { number: n, title: format!("Item {n}"), reason: "braucht eine Entscheidung".into(), url: format!("https://github.com/aignermax/Lunima/issues/{n}") };
+        let start = chat::walkthrough(vec![item(953), item(1599)]);
+        chat::post(&p, &start).unwrap();
+        let answer = |text: &str| {
+            let reply = Message::new(MAX, "product-owner", Kind::Chat, text);
+            chat::post(&p, &reply).unwrap();
+            persona_prompt(&p, &cfg, "product-owner", &[], &reply)
+        };
+        let prompt = answer("Option B, bitte");
+        assert!(prompt.contains("Going through Max's open items") && prompt.contains("#953 (braucht eine Entscheidung) Item 953") && prompt.contains("#1599"));
+        assert!(prompt.contains("Decision by Max (via Control Center)") && prompt.contains("remove `needs-human`"));
+        assert!(prompt.contains("only on his explicit yes or no") && prompt.contains("merge only when he explicitly says so"));
+        // a teammate's ask is no walkthrough step
+        let ask = Message::new("coder", "product-owner", Kind::Ask, "Welche Branch?");
+        assert!(!persona_prompt(&p, &cfg, "product-owner", &[], &ask).contains("Going through Max's open items"));
+        // a day later the agenda no longer steers the chat
+        let mut old = chat::walkthrough(vec![item(7)]);
+        old.at = (Local::now() - chrono::Duration::hours(chat::WALKTHROUGH_HOURS + 1)).to_rfc3339();
+        let (_t2, q) = home();
+        chat::post(&q, &old).unwrap();
+        let later = Message::new(MAX, "product-owner", Kind::Chat, "Was machst du gerade?");
+        assert!(!persona_prompt(&q, &cfg, "product-owner", &[], &later).contains("Going through Max's open items"));
     }
 }

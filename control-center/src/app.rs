@@ -213,6 +213,11 @@ impl eframe::App for App {
                 match self.page {
                     Page::Overview => {
                         if let Some(target) = overview::show(ui, &s, &h, &self.handle) {
+                            // from "Braucht dich" to the Team page: the product owner's chat is
+                            // where questions and walkthroughs are answered, so show it tall
+                            if target == Page::Team {
+                                self.team.focus(team_core::chat::WALKTHROUGH_ROLE);
+                            }
                             self.page = target;
                         }
                     }
