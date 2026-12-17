@@ -22,28 +22,30 @@ impl Drop for Temp {
 
 #[test]
 fn eligibility_requires_registered_package_at_exact_installed_location() {
-    let pf = r"C:\Program Files";
-    assert!(windows_eligible(
+    let dirs = [
+        r"C:\Users\a\AppData\Local\Programs\Lunima Team".to_string(),
+        r"C:\Program Files\Lunima Team".to_string(),
+    ];
+    for path in [
+        r"C:\Users\a\AppData\Local\Programs\Lunima Team\lunima-po.exe",
+        "c:/users/a/appdata/local/programs/LUNIMA TEAM/lunima-po.exe",
+        // the former per-machine install updates itself into the per-user folder
         r"C:\Program Files\Lunima Team\lunima-po.exe",
-        pf,
-        true
-    ));
-    assert!(windows_eligible(
-        "c:/program files/LUNIMA TEAM/lunima-po.exe",
-        pf,
-        true
-    ));
+    ] {
+        assert!(windows_eligible(path, &dirs, true), "{path}");
+    }
     for path in [
         r"C:\dev\target\release\lunima-po.exe",
         r"C:\Program Files\Lunima Team\target\release\lunima-po.exe",
         r"C:\Program Files\Lunima Team Extra\lunima-po.exe",
         r"C:\Program Files\Lunima Team\..\lunima-po.exe",
+        r"C:\Users\a\AppData\Local\Programs\lunima-po.exe",
     ] {
-        assert!(!windows_eligible(path, pf, true), "{path}");
+        assert!(!windows_eligible(path, &dirs, true), "{path}");
     }
     assert!(!windows_eligible(
-        r"C:\Program Files\Lunima Team\lunima-po.exe",
-        pf,
+        r"C:\Users\a\AppData\Local\Programs\Lunima Team\lunima-po.exe",
+        &dirs,
         false
     ));
     assert!(linux_eligible("/usr/bin/lunima-po", true));
@@ -161,8 +163,11 @@ fn config<'a>(home: &'a str, restart_agent: bool) -> Install<'a> {
         package: "C:\\download dir\\new 'package.msi",
         home,
         token: "token-'\n$(throw 'injected')",
-        ui: "C:\\Program Files\\Lunima Team\\lunima-po.exe",
-        daemon: "C:\\Program Files\\Lunima Team\\lunima-team-agent.exe",
+        ui: "C:\\Users\\a\\AppData\\Local\\Programs\\Lunima Team\\lunima-po.exe",
+        daemon: "C:\\Users\\a\\AppData\\Local\\Programs\\Lunima Team\\lunima-team-agent.exe",
+        prev_ui: "C:\\Program Files\\Lunima Team\\lunima-po.exe",
+        prev_daemon: "C:\\Program Files\\Lunima Team\\lunima-team-agent.exe",
+        default_home: false,
         ui_pid: 424242,
         restart_agent,
         handoff: "helper",
@@ -195,21 +200,39 @@ fn run_windows_case(
     }
     let home = dir.0.to_str().unwrap();
     let agent = ps_quote(config(home, restart).daemon);
+    let prev_agent = ps_quote(config(home, restart).prev_daemon);
+    let ui = ps_quote(config(home, restart).ui);
+    let prev_ui = ps_quote(config(home, restart).prev_ui);
     let action_args = ps_quote(&format!("run --home {}", windows_arg(home)));
     let prelude = format!(
         r#"
 $ErrorActionPreference = 'Stop'
 function Wait-Process {{ param($Id, $Timeout, $ErrorAction) if ({fault} -eq 'wait') {{ throw 'wait denied' }}; 'wait' | Add-Content -LiteralPath {events} }}
 function Get-ScheduledTask {{ param($TaskName, $ErrorAction) if ({managed}) {{
-    $args = {action_args}; if ({fault} -eq 'wrong-home') {{ $args = 'run --home "C:\other"' }}
-    [pscustomobject]@{{ State = 'Ready'; Principal = [pscustomobject]@{{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().Name }}; Actions = @([pscustomobject]@{{ Execute = {agent}; Arguments = $args }}) }}
+    $exe = {agent}; $args = {action_args}; if ({fault} -eq 'wrong-home') {{ $args = 'run --home "C:\other"' }}
+    $action = [pscustomobject]@{{ Execute = $exe; Arguments = $args }}
+    # the task as an older version registered it: conhost, the old folder
+    if ({fault} -in @('old-task', 'old-task-fails')) {{ $action = [pscustomobject]@{{ Execute = 'conhost.exe'; Arguments = '--headless "' + {prev_agent} + '" ' + $args }} }}
+    [pscustomobject]@{{ State = 'Ready'; Principal = [pscustomobject]@{{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().Name }}; Actions = @($action) }}
 }} }}
 function Start-ScheduledTask {{ param($TaskName, $ErrorAction) if ({task_fails}) {{ throw 'task unavailable' }}; 'task' | Add-Content -LiteralPath {events} }}
+function New-ScheduledTaskAction {{ param($Execute, $Argument, $WorkingDirectory) [pscustomobject]@{{ Execute = $Execute; Arguments = $Argument }} }}
+function Set-ScheduledTask {{ param($TaskName, $Action, $ErrorAction)
+    if ($Action.Execute -ne 'conhost.exe' -or $Action.Arguments -cne ('--headless "' + {agent} + '" ' + {action_args})) {{ throw ('wrong task action ' + $Action.Arguments) }}
+    'retask' | Add-Content -LiteralPath {events}
+}}
+function Get-ItemProperty {{ param($LiteralPath, $Name, $ErrorAction)
+    if ({fault} -in @('old-task', 'old-task-fails')) {{ [pscustomobject]@{{ LunimaPOCenter = '"' + {prev_ui} + '" --tray' }} }}
+}}
+function Set-ItemProperty {{ param($LiteralPath, $Name, $Value, $ErrorAction)
+    if ($Value -cne ('"' + {ui} + '" --tray')) {{ throw ('wrong run entry ' + $Value) }}
+    'runkey' | Add-Content -LiteralPath {events}
+}}
 function Start-Process {{
     param($FilePath, $ArgumentList, $Verb, [switch]$Wait, [switch]$PassThru, $WindowStyle, $WorkingDirectory, $ErrorAction)
     if ($FilePath -like '*msiexec*') {{
-        if ({fault} -eq 'uac') {{ throw 'User cancelled elevation' }}
-        if ($Verb -ne 'RunAs' -or -not $Wait -or -not $PassThru) {{ throw 'installer must elevate and wait' }}
+        if ({fault} -eq 'uac') {{ throw 'Installer could not start' }}
+        if ($Verb -or -not $Wait -or -not $PassThru) {{ throw 'installer must run unelevated and wait' }}
         if ($ArgumentList -notlike '*/i * /passive /norestart*') {{ throw 'incorrect MSI arguments' }}
         'install' | Add-Content -LiteralPath {events}
         if ({fault} -eq 'lock') {{
@@ -220,6 +243,8 @@ function Start-Process {{
     }} else {{
         if ($Verb) {{ throw 'restart elevated' }}
         if ($ArgumentList -notlike '*--home*') {{ throw 'restart lost home' }}
+        $installed = if ({code} -in @(0, 1641, 3010) -and {fault} -notin @('uac','wait')) {{ @({agent}, {ui}) }} else {{ @({prev_agent}, {prev_ui}) }}
+        if ($FilePath -notin $installed) {{ throw ('restarted the wrong binary ' + $FilePath) }}
         if ($FilePath -like '*lunima-team-agent*' -or $FilePath -like '*conhost*') {{ 'daemon' | Add-Content -LiteralPath {events} }}
         else {{
             if ($ArgumentList -notlike '*--updated-relaunch*') {{ throw 'missing relaunch flag' }}
@@ -231,7 +256,7 @@ function Start-Process {{
 "#,
         events = ps_quote(dir.0.join("events").to_str().unwrap()),
         managed = if managed { "$true" } else { "$false" },
-        task_fails = if task_fails { "$true" } else { "$false" },
+        task_fails = if task_fails || fault == "old-task-fails" { "$true" } else { "$false" },
         fault = ps_quote(fault),
         entered = ps_quote(dir.0.join("entered").to_str().unwrap()),
         release = ps_quote(dir.0.join("release").to_str().unwrap()),
@@ -519,6 +544,28 @@ fn reboot_required_is_success_and_stopped_daemon_stays_stopped() {
     let (dir, events) = run_windows(3010, false, false, false);
     assert_eq!(events, "wait\ninstall\nui\n");
     assert!(!dir.0.join("updates/pending.json").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn update_moves_the_autostart_task_and_run_entry_to_the_installed_folder() {
+    let (_, events) = run_windows_case(0, true, false, true, "old-task");
+    assert_eq!(events, "wait\ninstall\nretask\nrunkey\ntask\nui\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_update_restarts_the_old_task_unchanged() {
+    let (dir, events) = run_windows_case(1603, true, false, true, "old-task");
+    assert_eq!(events, "wait\ninstall\ntask\nui\n");
+    assert!(dir.0.join("updates/install-failed").is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn moved_task_that_cannot_start_falls_back_to_the_new_daemon() {
+    let (_, events) = run_windows_case(0, true, false, true, "old-task-fails");
+    assert_eq!(events, "wait\ninstall\nretask\nrunkey\ndaemon\nui\n");
 }
 
 #[cfg(windows)]

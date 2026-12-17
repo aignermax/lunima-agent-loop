@@ -117,7 +117,7 @@ pub fn all_roles() -> Vec<Box<dyn Role>> {
 /// workers after joining the old generation; the daemon keeps its instance lock.
 pub fn run(paths: Paths) -> i32 {
     crate::log::init(&paths.logs());
-    crate::log::info(&format!("lunima-team-agent {} startet (Daten: {})", env!("CARGO_PKG_VERSION"), paths.root.display()));
+    crate::log::info(&format!("lunima-team-agent {} startet (Daten: {})", crate::VERSION, paths.root.display()));
     let mut login = None;
     let limit: UsageLimit = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     loop {

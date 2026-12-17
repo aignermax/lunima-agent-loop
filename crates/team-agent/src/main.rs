@@ -43,7 +43,7 @@ fn main() {
         Some("chat") => team_cmd(|p| team_agent::chat::cli(p, &args[1..])),
         Some("config") => team_cmd(|p| team_agent::chat::config_cli(&p.config(), &args[1..])),
         Some("version" | "--version" | "-V") => {
-            println!("lunima-team-agent {}", env!("CARGO_PKG_VERSION"));
+            println!("lunima-team-agent {}", team_agent::VERSION);
             0
         }
         _ => {
