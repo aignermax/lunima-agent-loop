@@ -14,6 +14,7 @@ use crate::core::snapshot::{relative, Snapshot};
 use crate::sys::agent_service::Verb;
 use chrono::{DateTime, Duration, Local};
 use eframe::egui::{self, RichText, Ui};
+use team_core::chat::AgendaItem;
 use team_core::state::parse_time;
 
 /// Timeline length on the page; the activity page has the rest.
@@ -149,11 +150,31 @@ fn waiting(ui: &mut Ui, s: &Snapshot, health: &Health, handle: &Handle, target: 
         for c in problems {
             check_row(ui, c, handle, target);
         }
+        let agenda = |items: &[&digest::Waiting]| items.iter().map(|w| AgendaItem { number: w.number, title: w.title.clone(), reason: w.reason.clone(), url: w.url.clone() }).collect::<Vec<_>>();
+        if !github.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} Issues und PRs warten auf dich", github.len())).color(MUTED).size(12.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let all: Vec<&digest::Waiting> = github.iter().collect();
+                    let button = egui::Button::new(RichText::new("Gemeinsam durchgehen").color(egui::Color32::WHITE).strong()).fill(theme::ACCENT).corner_radius(egui::CornerRadius::same(8));
+                    if ui.add(button).on_hover_text("Der Product Owner geht die Punkte einzeln mit dir im Chat durch: erklärt jeden in Klartext, empfiehlt eine Entscheidung und setzt deine Antwort um").clicked() {
+                        handle.send(Action::Walkthrough(agenda(&all)));
+                        *target = Some(Page::Team);
+                    }
+                });
+            });
+        }
         for w in &github {
             ui.horizontal(|ui| {
                 pill(ui, &w.reason, if w.reason.contains("QA") { theme::ERROR } else { theme::WARN });
                 ui.label(RichText::new(format!("#{}", w.number)).color(MUTED));
-                title_link(ui, &w.title, &w.url);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Durchgehen").on_hover_text("Mit dem Product Owner im Chat klären").clicked() {
+                        handle.send(Action::Walkthrough(agenda(&[w])));
+                        *target = Some(Page::Team);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| title_link(ui, &w.title, &w.url));
+                });
             });
         }
     });

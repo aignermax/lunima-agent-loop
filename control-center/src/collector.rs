@@ -49,6 +49,8 @@ pub enum Action {
     SetSetting(String, String),
     /// Max writes to a role (team page); the team agent's chat worker answers
     SendChat(String, String),
+    /// Max starts going through his waiting items with the product owner ("Gemeinsam durchgehen")
+    Walkthrough(Vec<team_core::chat::AgendaItem>),
     PauseAll(bool),
     Agent(Verb),
     SetAgentAutostart(bool),
@@ -85,6 +87,7 @@ impl Action {
             Self::SetRolePaused(role, _) => PersistenceKey::RolePause(role.clone()),
             Self::PauseAll(_) => PersistenceKey::PauseAll,
             Self::SendChat(role, _) => PersistenceKey::Chat(role.clone()),
+            Self::Walkthrough(_) => PersistenceKey::Chat(team_core::chat::WALKTHROUGH_ROLE.to_string()),
             Self::SetAgentAutostart(_) => PersistenceKey::AgentAutostart,
             Self::SetAutostart(_) => PersistenceKey::Autostart,
             Self::RequestDiscoveryRun => PersistenceKey::DiscoveryRun,
@@ -97,7 +100,7 @@ impl Action {
         match self {
             Action::Agent(v) => format!("Team-Agent {v:?}"),
             Action::SetSetting(..) => "Einstellungen speichern".into(),
-            Action::SendChat(..) => "Nachricht senden".into(),
+            Action::SendChat(..) | Action::Walkthrough(..) => "Nachricht senden".into(),
             Action::AutosaveRepos(..) => "Projekte speichern".into(),
             Action::CreateConfig => "Konfiguration anlegen".into(),
             other => format!("{other:?}").chars().take(40).collect(),
@@ -402,6 +405,11 @@ impl Worker {
                 let msg = team_core::chat::Message::new(team_core::chat::MAX, role, team_core::chat::Kind::Chat, text);
                 team_core::chat::post(&self.paths, &msg)?;
                 Ok(if self.snap().agent_running { format!("An {} gesendet", role_label(role)) } else { format!("An {} gesendet — die Antwort kommt, sobald der Team-Agent läuft", role_label(role)) })
+            }
+            Action::Walkthrough(agenda) => {
+                team_core::chat::post(&self.paths, &team_core::chat::walkthrough(agenda.clone()))?;
+                let who = role_label(team_core::chat::WALKTHROUGH_ROLE);
+                Ok(if self.snap().agent_running { format!("{who} geht die Punkte mit dir durch") } else { format!("An {who} gesendet — er beginnt, sobald der Team-Agent läuft") })
             }
             Action::SetRolePaused(role, paused) => {
                 agent_files::set_pause(&state, role, paused.then_some("Control Center"))?;

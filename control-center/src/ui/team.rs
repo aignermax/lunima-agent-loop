@@ -57,6 +57,11 @@ fn model_row(ui: &mut Ui, label: &str, value: &str) {
 }
 
 impl TeamPage {
+    /// Shows `role`'s chat tall (opened from the overview to talk to that role).
+    pub fn focus(&mut self, role: &'static str) {
+        self.tall.insert(role);
+    }
+
     pub fn show(&mut self, ui: &mut Ui, s: &Snapshot, handle: &Handle) {
         page_title(ui, "Team", "Wer arbeitet woran — schalte Rollen ein und aus und sprich mit jedem im Chat. Sie antworten, während sie weiterarbeiten.");
         pipeline(ui);

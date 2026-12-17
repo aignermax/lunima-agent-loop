@@ -195,7 +195,9 @@ mod tests {
             c
         };
         cmd.stdin(std::process::Stdio::null());
-        assert_eq!(capture(cmd, Duration::from_secs(10)).unwrap().len(), 131072);
+        // a deadlock hangs for good; the bound only has to outlast a cold PowerShell start on
+        // a busy CI runner, which took more than 10 s (win-x64 and win-arm64, 2026-12-16/17)
+        assert_eq!(capture(cmd, Duration::from_secs(60)).unwrap().len(), 131072);
     }
     #[test]
     #[ignore = "Downloads the current public package into a temporary directory; never installs"]

@@ -18,7 +18,8 @@ pub const LABEL_INTERVIEW: &str = "discovery-interview";
 pub const LABEL_APPROVAL: &str = "discovery-approval";
 pub const LABEL_REPORT: &str = "discovery-report";
 pub const LABEL_PARKED: &str = "discovery-parked";
-/// set by the maintainer on an approval issue (the agent never sets these)
+/// set on an approval issue by Max, directly or through the Control Center walkthrough on his
+/// explicit decision in the chat (agent work sessions never set these)
 pub const LABEL_APPROVED: &str = "approved";
 pub const LABEL_DECLINED: &str = "declined";
 

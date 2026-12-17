@@ -63,6 +63,37 @@ pub struct Message {
     /// how many asks led to this one (a role asking a role that asks …); capped at `MAX_HOPS`
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hops: u32,
+    /// Max asks to go through these waiting items with him, one at a time ("Gemeinsam durchgehen")
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agenda: Vec<AgendaItem>,
+}
+
+/// One issue or PR that waits for Max, as the Control Center's "Braucht dich" lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgendaItem {
+    pub number: u64,
+    pub title: String,
+    /// why it waits, e.g. "braucht eine Entscheidung", "PR braucht dich"
+    pub reason: String,
+    pub url: String,
+}
+
+/// The role that goes through Max's waiting items with him: it reviews and merges PRs and
+/// keeps the backlog, and asks Product Discovery about discovery items.
+pub const WALKTHROUGH_ROLE: &str = "product-owner";
+
+/// How long after Max started a walkthrough its agenda still guides the answers.
+pub const WALKTHROUGH_HOURS: i64 = 24;
+
+/// The message Max sends when he starts a walkthrough (shown in the chat as his words).
+pub fn walkthrough(agenda: Vec<AgendaItem>) -> Message {
+    let text = match agenda.as_slice() {
+        [one] => format!("Lass uns #{} gemeinsam durchgehen: {}", one.number, one.title),
+        items => format!("Lass uns die {} Punkte, die auf mich warten, gemeinsam durchgehen – einen nach dem anderen.", items.len()),
+    };
+    let mut msg = Message::new(MAX, WALKTHROUGH_ROLE, Kind::Chat, &text);
+    msg.agenda = agenda;
+    msg
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -91,7 +122,7 @@ impl Message {
     pub fn new(from: &str, to: &str, kind: Kind, text: &str) -> Self {
         let now = Local::now();
         let id = format!("{}-{}-{}", now.format("%Y%m%d%H%M%S%3f"), std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        Self { id, at: now.to_rfc3339(), from: from.into(), to: to.into(), text: text.trim().into(), kind, reply_to: None, hops: 0 }
+        Self { id, at: now.to_rfc3339(), from: from.into(), to: to.into(), text: text.trim().into(), kind, reply_to: None, hops: 0, agenda: Vec::new() }
     }
 
     pub fn reply(mut self, to: &Message) -> Self {
@@ -296,6 +327,22 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = Paths::new(t.path());
         (t, p)
+    }
+
+    #[test]
+    fn a_walkthrough_goes_to_the_product_owner_with_its_agenda() {
+        let (_t, p) = home();
+        let item = |n| AgendaItem { number: n, title: format!("T{n}"), reason: "PR braucht dich".into(), url: format!("https://github.com/o/r/pull/{n}") };
+        assert_eq!(walkthrough(vec![item(1826)]).text, "Lass uns #1826 gemeinsam durchgehen: T1826");
+        let all = walkthrough(vec![item(1), item(2), item(3)]);
+        assert!(all.text.contains("die 3 Punkte") && all.to == WALKTHROUGH_ROLE && all.from == MAX);
+        post(&p, &all).unwrap();
+        let back = read(&p, WALKTHROUGH_ROLE);
+        assert_eq!(back.last().unwrap().agenda, all.agenda);
+        // messages written before the field existed still load, without an agenda
+        let old: Message = serde_json::from_str(r#"{"id":"1","at":"2026-12-17T10:00:00+01:00","from":"max","to":"coder","text":"x"}"#).unwrap();
+        assert!(old.agenda.is_empty());
+        assert!(!serde_json::to_string(&Message::new(MAX, "coder", Kind::Chat, "y")).unwrap().contains("agenda"));
     }
 
     #[test]
