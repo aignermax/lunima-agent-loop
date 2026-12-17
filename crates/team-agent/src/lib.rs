@@ -30,3 +30,9 @@ pub mod workspace;
 
 #[cfg(test)]
 pub mod fake;
+
+/// The release version (CI sets LUNIMA_TEAM_VERSION from the tag), else the crate's.
+pub const VERSION: &str = match option_env!("LUNIMA_TEAM_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};

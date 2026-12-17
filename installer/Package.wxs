@@ -1,36 +1,51 @@
-<!-- Per-machine install of the Lunima Team binaries into Program Files\Lunima Team (on the system PATH):
+<!-- Per-user install of the Lunima Team binaries into %LOCALAPPDATA%\Programs\Lunima Team (on the user's PATH):
        lunima-team-agent.exe — the agent daemon (coder, QA, PR feedback, product owner)
        lunima-po.exe         — the Lunima Team Control Center (tray app, Start-menu entry)
+     Per user, so installing and updating never needs admin rights or a UAC prompt: the Control Center's
+     updater runs this package unattended after one click.
      Config, state and logs are NOT installed: they live in %LOCALAPPDATA%\lunima-team (created by
      `lunima-team-agent init` / the Control Center's setup assistant), so upgrades and uninstalls never
      touch them. The agent's autostart (scheduled task LunimaTeamAgent) and the Control Center's
-     "start with Windows" are per-user toggles inside the Control Center, not part of the MSI.
-     The UpgradeCode is the one of the former "Lunima Agent Loop" MSI, so old installs are upgraded. -->
+     "start with Windows" are per-user toggles inside the Control Center, not part of the MSI; the
+     updater points both at this folder after an update.
+     The UpgradeCode is the one of the former per-machine "Lunima Team" / "Lunima Agent Loop" MSIs.
+     Windows Installer does not upgrade across install contexts, so an old per-machine copy in
+     Program Files stays until it is uninstalled once (Settings → Apps). -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Lunima Team"
            Manufacturer="Lunima"
            Version="$(AgentVersion)"
            UpgradeCode="{5B151487-3B93-4F4E-A46C-3C0B2D0549AE}"
-           Scope="perMachine">
+           Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="Lunima Team">
-        <Component Id="TeamAgentExe">
-          <File Id="TeamAgent" Source="$(AgentBinDir)lunima-team-agent.exe" KeyPath="yes" />
-          <Environment Id="AddToPath" Name="PATH" Value="[INSTALLFOLDER]"
-                       Part="last" Action="set" System="yes" Permanent="no" />
-        </Component>
-        <Component Id="ControlCenterExe">
-          <File Id="ControlCenter" Source="$(AgentBinDir)lunima-po.exe" KeyPath="yes">
-            <Shortcut Id="ControlCenterStartMenu" Directory="ProgramMenuFolder" Name="Lunima Team Control Center"
-                      Description="Status, Steuerung und Einstellungen des Lunima-Agenten-Teams"
-                      WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
-          </File>
-        </Component>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Lunima Team">
+          <!-- Per-user components need an HKCU key path (ICE38) and remove their folders on uninstall (ICE64). -->
+          <Component Id="TeamAgentExe" Guid="{8E0C2A57-5B1D-4C39-9F0A-7D6B3E41C2A8}">
+            <File Id="TeamAgent" Source="$(AgentBinDir)lunima-team-agent.exe" />
+            <RegistryValue Root="HKCU" Key="Software\Lunima\Lunima Team" Name="Agent" Type="string" Value="[#TeamAgent]" KeyPath="yes" />
+            <Environment Id="AddToPath" Name="PATH" Value="[INSTALLFOLDER]"
+                         Part="last" Action="set" System="no" Permanent="no" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+            <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+          </Component>
+          <Component Id="ControlCenterExe" Guid="{3F7A91C4-2E68-4B0D-A5C3-91E4D7B60F25}">
+            <File Id="ControlCenter" Source="$(AgentBinDir)lunima-po.exe" />
+            <RegistryValue Root="HKCU" Key="Software\Lunima\Lunima Team" Name="ControlCenter" Type="string" Value="[#ControlCenter]" KeyPath="yes" />
+          </Component>
+        </Directory>
       </Directory>
     </StandardDirectory>
-    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="ControlCenterStartMenu">
+        <Shortcut Id="ControlCenterStartMenu" Name="Lunima Team Control Center"
+                  Description="Status, Steuerung und Einstellungen des Lunima-Agenten-Teams"
+                  Target="[INSTALLFOLDER]lunima-po.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Lunima\Lunima Team" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
   </Package>
 </Wix>

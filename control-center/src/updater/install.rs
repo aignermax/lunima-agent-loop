@@ -12,11 +12,9 @@ pub fn supported() -> Result<(), String> {
     let exe = text_path(&exe)?;
     #[cfg(windows)]
     {
-        let pf = std::env::var("ProgramW6432")
-            .or_else(|_| std::env::var("ProgramFiles"))
-            .map_err(|_| "Programme-Ordner nicht gefunden")?;
-        if !windows_eligible(exe, &pf, true) {
-            return Err("Updates nur für die MSI-Installation unter Programme/Lunima Team; nicht für Cargo-Builds".into());
+        let dirs = windows_install_dirs()?;
+        if !windows_eligible(exe, &dirs, true) {
+            return Err("Updates nur für die MSI-Installation (Lunima Team unter AppData\\Local\\Programs); nicht für Cargo-Builds".into());
         }
         let out = command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", MSI_REGISTERED])
@@ -25,7 +23,7 @@ pub fn supported() -> Result<(), String> {
         if !out.status.success()
             || !windows_eligible(
                 exe,
-                &pf,
+                &dirs,
                 String::from_utf8_lossy(&out.stdout).trim() == "registered",
             )
         {
@@ -78,9 +76,37 @@ pub fn supported() -> Result<(), String> {
     }
 }
 
+/// Where the per-user MSI installs (first) and where the former per-machine MSI did.
+/// An update from the old location installs the per-user package and moves the team there.
+#[cfg(windows)]
+fn windows_install_dirs() -> Result<[String; 2], String> {
+    let local = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA nicht gesetzt")?;
+    let pf = std::env::var("ProgramW6432")
+        .or_else(|_| std::env::var("ProgramFiles"))
+        .map_err(|_| "Programme-Ordner nicht gefunden")?;
+    Ok([format!("{local}\\Programs\\Lunima Team"), format!("{pf}\\Lunima Team")])
+}
+
+/// The binaries the update leaves behind: the per-user install folder on Windows (also when
+/// this app still runs from the old per-machine folder), this app's own folder elsewhere.
+fn installed_binaries(ui: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    #[cfg(windows)]
+    let dir = std::path::PathBuf::from(&windows_install_dirs()?[0]);
+    #[cfg(not(windows))]
+    let dir = ui.parent().ok_or("Programmordner fehlt")?.to_path_buf();
+    let _ = ui;
+    let names = if cfg!(windows) {
+        ("lunima-po.exe", "lunima-team-agent.exe")
+    } else {
+        ("lunima-po", "lunima-team-agent")
+    };
+    Ok((dir.join(names.0), dir.join(names.1)))
+}
+
 /// The caller must finish draining before calling, then quit the UI on `Ok`.
-/// Only the package manager elevates; the detached supervisor retains this user's
-/// identity, environment, session bus and credentials for all recovery/relaunches.
+/// On Windows nothing elevates (per-user MSI); on Linux only dpkg does. The detached
+/// supervisor retains this user's identity, environment, session bus and credentials for
+/// all recovery/relaunches.
 pub fn launch(package: &Path, home: &Path, token: &str, restart_agent: bool) -> Result<(), String> {
     let result = prepare_and_spawn(package, home, token, restart_agent);
     if let Err(error) = &result {
@@ -126,12 +152,20 @@ fn prepare_and_spawn(
     let home = home
         .canonicalize()
         .map_err(|e| format!("Update home: {e}"))?;
-    let ui = std::env::current_exe().map_err(|e| e.to_string())?;
-    let daemon = ui.with_file_name(if cfg!(windows) {
+    let prev_ui = std::env::current_exe().map_err(|e| e.to_string())?;
+    let prev_daemon = prev_ui.with_file_name(if cfg!(windows) {
         "lunima-team-agent.exe"
     } else {
         "lunima-team-agent"
     });
+    let (ui, daemon) = installed_binaries(&prev_ui)?;
+    // A task running plain `run` uses the agent's built-in default, not whatever
+    // LUNIMA_TEAM_HOME this process may have inherited.
+    let builtin = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("lunima-team")) } else { None };
+    let default_home = builtin
+        .or_else(team_core::paths::Paths::default_root)
+        .and_then(|d| d.canonicalize().ok())
+        .is_some_and(|d| d == home);
     let updates = home.join("updates");
     fs::create_dir_all(&updates).map_err(|e| e.to_string())?;
     let nonce = std::time::SystemTime::now()
@@ -145,6 +179,9 @@ fn prepare_and_spawn(
         token,
         ui: text_path(&ui)?,
         daemon: text_path(&daemon)?,
+        prev_ui: text_path(&prev_ui)?,
+        prev_daemon: text_path(&prev_daemon)?,
+        default_home,
         ui_pid: std::process::id(),
         restart_agent,
         handoff: &handoff,
@@ -325,7 +362,7 @@ foreach ($p in $products) {
 exit 1
 "#;
 
-fn windows_eligible(exe: &str, program_files: &str, registered: bool) -> bool {
+fn windows_eligible(exe: &str, install_dirs: &[String], registered: bool) -> bool {
     let normalize = |s: &str| {
         s.strip_prefix(r"\\?\")
             .unwrap_or(s)
@@ -333,11 +370,10 @@ fn windows_eligible(exe: &str, program_files: &str, registered: bool) -> bool {
             .to_ascii_lowercase()
     };
     registered
-        && normalize(exe)
-            == format!(
-                "{}\\lunima team\\lunima-po.exe",
-                normalize(program_files).trim_end_matches('\\')
-            )
+        && install_dirs.iter().any(|dir| {
+            normalize(exe)
+                == format!("{}\\lunima-po.exe", normalize(dir).trim_end_matches('\\'))
+        })
 }
 fn linux_eligible(exe: &str, registered: bool) -> bool {
     registered && exe == "/usr/bin/lunima-po"
@@ -375,8 +411,14 @@ struct Install<'a> {
     package: &'a str,
     home: &'a str,
     token: &'a str,
+    /// the binaries after a successful install
     ui: &'a str,
     daemon: &'a str,
+    /// the binaries running now, restarted when the install fails
+    prev_ui: &'a str,
+    prev_daemon: &'a str,
+    /// `home` is the default data folder, so a task running plain `run` belongs to it
+    default_home: bool,
     ui_pid: u32,
     restart_agent: bool,
     handoff: &'a str,
@@ -437,8 +479,9 @@ try {{
     }}
     $uiExited = $true
     if (Test-Path -LiteralPath $abort) {{ throw 'Installer handoff cancelled' }}
-    Log 'Starting elevated MSI installer'
-    $installer = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList {msi_args} -Wait -PassThru -ErrorAction Stop
+    # Per-user package: no elevation, no prompt; /passive shows progress without asking anything.
+    Log 'Starting MSI installer'
+    $installer = Start-Process -FilePath 'msiexec.exe' -ArgumentList {msi_args} -Wait -PassThru -ErrorAction Stop
     if ($installer.ExitCode -notin @(0, 1641, 3010)) {{ throw ('MSI failed or cancelled: exit ' + $installer.ExitCode) }}
     Clear-Drain
     if (Test-Path -LiteralPath $failed) {{ Remove-Item -LiteralPath $failed -ErrorAction Stop }}
@@ -454,28 +497,67 @@ try {{
 }} finally {{
     if ($guard) {{ $guard.Dispose() }}
 }}
+# After success the team runs from the installed folder (it may have moved there from an
+# old location); after a failure the previous binaries come back.
+if ($ok) {{ $daemon = {daemon}; $ui = {ui} }} else {{ $daemon = {prev_daemon}; $ui = {prev_ui} }}
+$agentArgs = {agent_args}
+# The autostart task belongs to this data folder when it runs `run --home <this folder>`, or a
+# plain `run` while this is the default folder. Such a task is pointed at $daemon after a
+# successful install; a task of another folder is never touched or started.
+function Get-OwnTask {{
+    $task = Get-ScheduledTask -TaskName 'LunimaTeamAgent' -ErrorAction SilentlyContinue
+    if (-not $task -or @($task.Actions).Count -ne 1) {{ return $null }}
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($task.Principal.UserId -notin @($user.Name, $user.User.Value, $env:USERNAME)) {{ throw 'Task belongs to a different user' }}
+    $action = $task.Actions[0]
+    $conhost = $action.Execute -in @('conhost.exe', (Join-Path $env:SystemRoot 'System32/conhost.exe'))
+    if ($conhost) {{
+        if ($action.Arguments -notmatch '^--headless\s+"([^"]+)"\s+(run.*)$') {{ throw 'Task arguments not recognised' }}
+        $exe = $Matches[1]; $run = $Matches[2]
+    }} else {{ $exe = $action.Execute; $run = $action.Arguments }}
+    if ((Split-Path -Leaf $exe) -ne 'lunima-team-agent.exe') {{ throw 'Task runs another program' }}
+    # `run --home "<folder>"` as register_script writes it; the folder's spelling may differ.
+    if ($run -ceq 'run') {{ $same = {default_home} }}
+    elseif ($run -match '^run --home "([^"]+)"$') {{
+        $full = {{ param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') }}
+        $same = [string]::Equals((& $full $Matches[1]), (& $full $homeDir), [StringComparison]::OrdinalIgnoreCase)
+    }} else {{ $same = $false }}
+    if (-not $same) {{ throw 'Task belongs to another data folder' }}
+    [pscustomobject]@{{ Task = $task; Exe = $exe; Run = $run }}
+}}
+try {{
+    $own = Get-OwnTask
+    if ($ok -and $own -and -not [string]::Equals($own.Exe, $daemon, [StringComparison]::OrdinalIgnoreCase)) {{
+        $moved = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ('--headless "' + $daemon + '" ' + $own.Run) -WorkingDirectory (Split-Path -Parent $daemon)
+        Set-ScheduledTask -TaskName 'LunimaTeamAgent' -Action $moved -ErrorAction Stop | Out-Null
+        Log ('Autostart task now runs ' + $daemon)
+        $own.Exe = $daemon
+    }}
+}} catch {{ Log ('Autostart task unchanged: ' + $_); $own = $null }}
+try {{
+    # Start with the session (Run key) follows the Control Center to its new folder.
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $entry = (Get-ItemProperty -LiteralPath $runKey -Name 'LunimaPOCenter' -ErrorAction SilentlyContinue).LunimaPOCenter
+    $wanted = '"' + $ui + '" --tray'
+    if ($ok -and $entry -and $entry -ne $wanted) {{
+        Set-ItemProperty -LiteralPath $runKey -Name 'LunimaPOCenter' -Value $wanted -ErrorAction Stop
+        Log ('Start with Windows now runs ' + $ui)
+    }}
+}} catch {{ Log ('Start with Windows unchanged: ' + $_) }}
 if ({restart}) {{
     $started = $false
     try {{
-        $task = Get-ScheduledTask -TaskName 'LunimaTeamAgent' -ErrorAction SilentlyContinue
-        if ($task -and $task.State -ne 'Disabled' -and @($task.Actions).Count -eq 1) {{
-            $user = [Security.Principal.WindowsIdentity]::GetCurrent()
-            if ($task.Principal.UserId -notin @($user.Name, $user.User.Value, $env:USERNAME)) {{ throw 'Task belongs to a different user' }}
-            $action = $task.Actions[0]
-            $same = [string]::Equals($action.Execute, {daemon}, [StringComparison]::OrdinalIgnoreCase) -and $action.Arguments -ceq {agent_args}
-            $conhost = $action.Execute -in @('conhost.exe', (Join-Path $env:SystemRoot 'System32/conhost.exe'))
-            $same = $same -or ($conhost -and $action.Arguments -ceq {conhost_args})
-            if (-not $same) {{ throw 'Task executable/home differs; using direct restart' }}
+        if ($own -and $own.Task.State -ne 'Disabled' -and [string]::Equals($own.Exe, $daemon, [StringComparison]::OrdinalIgnoreCase)) {{
             Start-ScheduledTask -TaskName 'LunimaTeamAgent' -ErrorAction Stop
             $started = $true
         }}
     }} catch {{ Log ('Task restart unavailable: ' + $_) }}
     if (-not $started) {{
-        try {{ Start-Process -FilePath {daemon} -ArgumentList {agent_args} -WindowStyle Hidden -ErrorAction Stop }} catch {{ Log ('Daemon restart failed: ' + $_) }}
+        try {{ Start-Process -FilePath $daemon -ArgumentList $agentArgs -WindowStyle Hidden -ErrorAction Stop }} catch {{ Log ('Daemon restart failed: ' + $_) }}
     }}
 }}
 if ($uiExited) {{
-    try {{ Start-Process -FilePath {ui} -ArgumentList {ui_args} -WindowStyle Hidden -ErrorAction Stop }} catch {{ Log ('Control Center relaunch failed: ' + $_) }}
+    try {{ Start-Process -FilePath $ui -ArgumentList {ui_args} -WindowStyle Hidden -ErrorAction Stop }} catch {{ Log ('Control Center relaunch failed: ' + $_) }}
 }}
 if (-not $ok) {{ exit 1 }}
 "#,
@@ -487,12 +569,11 @@ if (-not $ok) {{ exit 1 }}
         msi_args = ps_quote(&msi_args),
         restart = if i.restart_agent { "$true" } else { "$false" },
         daemon = ps_quote(i.daemon),
+        prev_daemon = ps_quote(i.prev_daemon),
         agent_args = ps_quote(&agent_args),
-        conhost_args = ps_quote(&format!(
-            "--headless {} {agent_args}",
-            windows_arg(i.daemon)
-        )),
+        default_home = if i.default_home { "$true" } else { "$false" },
         ui = ps_quote(i.ui),
+        prev_ui = ps_quote(i.prev_ui),
         ui_args = ps_quote(&ui_args)
     )
 }

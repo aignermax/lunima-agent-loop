@@ -8,6 +8,8 @@
     <AgentLabel Condition="'$(AgentLabel)' == ''">$(AgentVersion)</AgentLabel>
     <AgentBinDir Condition="'$(AgentBinDir)' == ''">$(MSBuildThisFileDirectory)..\target\release\</AgentBinDir>
     <OutputName>lunima-team-$(AgentLabel)-win-$(InstallerPlatform)</OutputName>
+    <!-- ICE91: per-user files by design (the package is per-user only) -->
+    <SuppressIces>ICE91</SuppressIces>
     <DefineConstants>AgentVersion=$(AgentVersion);AgentBinDir=$(AgentBinDir)</DefineConstants>
   </PropertyGroup>
 </Project>

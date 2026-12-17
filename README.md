@@ -69,9 +69,13 @@ needed); optionally the .NET SDK if the agent should build and test Lunima.
 
 ### Windows
 
-1. Install `lunima-team-<version>-win-x64.msi` (or `-arm64.msi`). It puts both programs into
-   `C:\Program Files\Lunima Team` (on the PATH) and adds the Start-menu entry
-   *Lunima Team Control Center*. An older *Lunima Agent Loop* install is upgraded in place.
+1. Install `lunima-team-<version>-win-x64.msi` (or `-arm64.msi`). It installs for the current
+   user, without admin rights, into `%LOCALAPPDATA%\Programs\Lunima Team` (on the user's PATH)
+   and adds the Start-menu entry *Lunima Team Control Center*. Releases up to 0.6.0 installed
+   per machine into `C:\Program Files\Lunima Team`. Windows does not upgrade those into a per-user
+   install, so install a newer release once by hand and start the Control Center from the Start
+   menu; the next update moves the autostart along. Remove the old copy under Settings → Apps
+   (until then its folder stays first on the system PATH for terminals).
 2. Open the Control Center. Its setup assistant checks git / gh / claude and their logins,
    imports an existing configuration (`.env` of the Python issue agent, `agent-loop.json` of
    the old PO loop) into `team.toml`, and enables the agent's autostart (scheduled task
@@ -109,13 +113,16 @@ installs it at the next full Control Center launch; hiding/showing the tray wind
 not count as a restart. The background agent and Control Center update together.
 
 Before installation, the daemon stops accepting new tasks/chat answers and finishes
-current work. A waiting update can be postponed. Windows UAC or Linux PolicyKit asks for
-permission to install the package; Linux requires `pkexec` (the `pkexec` package on Ubuntu).
+current work. A waiting update can be postponed. On Windows that one click is all: the per-user
+MSI needs no admin rights, the updater points the autostart task and the "start with Windows"
+entry at the installed programs and restarts the agent and the Control Center. On Linux PolicyKit
+asks for permission to install the package; it requires `pkexec` (the `pkexec` package on Ubuntu).
 An unsuccessful or cancelled installation retains the download, recovers the previous
 agent and requires a manual retry instead of prompting on every launch. Details are in
 `updates/install.log` beneath the data folder.
 
-Automatic installation requires a registered Windows MSI in `Program Files/Lunima Team`
+Automatic installation requires a registered Windows MSI (in `%LOCALAPPDATA%\Programs\Lunima Team`;
+a Control Center of this version in the former `Program Files\Lunima Team` installs there too)
 or the Ubuntu/Debian package at `/usr/bin/lunima-po`. Portable/source builds download
 updates but offer the package for manual installation. Existing releases without this
 updater need one manual installation of a release containing it. Configuration, login
