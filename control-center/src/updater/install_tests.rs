@@ -210,15 +210,18 @@ $ErrorActionPreference = 'Stop'
 function Wait-Process {{ param($Id, $Timeout, $ErrorAction) if ({fault} -eq 'wait') {{ throw 'wait denied' }}; 'wait' | Add-Content -LiteralPath {events} }}
 function Get-ScheduledTask {{ param($TaskName, $ErrorAction) if ({managed}) {{
     $exe = {agent}; $args = {action_args}; if ({fault} -eq 'wrong-home') {{ $args = 'run --home "C:\other"' }}
+    if ({fault} -in @('plain-default', 'plain-other')) {{ $args = 'run' }}
+    if ({fault} -eq 'other-spelling') {{ $args = 'run --home "' + {home_upper} + '\"' }}
     $action = [pscustomobject]@{{ Execute = $exe; Arguments = $args }}
     # the task as an older version registered it: conhost, the old folder
-    if ({fault} -in @('old-task', 'old-task-fails')) {{ $action = [pscustomobject]@{{ Execute = 'conhost.exe'; Arguments = '--headless "' + {prev_agent} + '" ' + $args }} }}
+    if ({fault} -in @('old-task', 'old-task-fails', 'plain-default', 'plain-other', 'other-spelling')) {{ $action = [pscustomobject]@{{ Execute = 'conhost.exe'; Arguments = '--headless "' + {prev_agent} + '" ' + $args }} }}
     [pscustomobject]@{{ State = 'Ready'; Principal = [pscustomobject]@{{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().Name }}; Actions = @($action) }}
 }} }}
 function Start-ScheduledTask {{ param($TaskName, $ErrorAction) if ({task_fails}) {{ throw 'task unavailable' }}; 'task' | Add-Content -LiteralPath {events} }}
 function New-ScheduledTaskAction {{ param($Execute, $Argument, $WorkingDirectory) [pscustomobject]@{{ Execute = $Execute; Arguments = $Argument }} }}
 function Set-ScheduledTask {{ param($TaskName, $Action, $ErrorAction)
-    if ($Action.Execute -ne 'conhost.exe' -or $Action.Arguments -cne ('--headless "' + {agent} + '" ' + {action_args})) {{ throw ('wrong task action ' + $Action.Arguments) }}
+    $run = {action_args}; if ({fault} -eq 'plain-default') {{ $run = 'run' }}; if ({fault} -eq 'other-spelling') {{ $run = 'run --home "' + {home_upper} + '\"' }}
+    if ($Action.Execute -ne 'conhost.exe' -or $Action.Arguments -cne ('--headless "' + {agent} + '" ' + $run)) {{ throw ('wrong task action ' + $Action.Arguments) }}
     'retask' | Add-Content -LiteralPath {events}
 }}
 function Get-ItemProperty {{ param($LiteralPath, $Name, $ErrorAction)
@@ -261,6 +264,7 @@ function Start-Process {{
         entered = ps_quote(dir.0.join("entered").to_str().unwrap()),
         release = ps_quote(dir.0.join("release").to_str().unwrap()),
         pending = ps_quote(dir.0.join("updates/pending.json").to_str().unwrap()),
+        home_upper = ps_quote(&home.to_uppercase()),
     );
     let script = dir.0.join("helper.ps1");
     // BOM is required for non-ASCII source in Windows PowerShell 5.1.
@@ -268,7 +272,7 @@ function Start-Process {{
         &script,
         format!(
             "\u{feff}{prelude}{}",
-            windows_script(&config(home, restart))
+            windows_script(&Install { default_home: fault == "plain-default", ..config(home, restart) })
         ),
     )
     .unwrap();
@@ -551,6 +555,22 @@ fn reboot_required_is_success_and_stopped_daemon_stays_stopped() {
 fn update_moves_the_autostart_task_and_run_entry_to_the_installed_folder() {
     let (_, events) = run_windows_case(0, true, false, true, "old-task");
     assert_eq!(events, "wait\ninstall\nretask\nrunkey\ntask\nui\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_run_task_moves_only_for_the_default_data_folder() {
+    let (_, events) = run_windows_case(0, true, false, true, "plain-default");
+    assert_eq!(events, "wait\ninstall\nretask\ntask\nui\n");
+    let (_, events) = run_windows_case(0, true, false, true, "plain-other");
+    assert_eq!(events, "wait\ninstall\ndaemon\nui\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn task_home_matches_in_another_spelling() {
+    let (_, events) = run_windows_case(0, true, false, true, "other-spelling");
+    assert_eq!(events, "wait\ninstall\nretask\ntask\nui\n");
 }
 
 #[cfg(windows)]

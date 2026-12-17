@@ -74,7 +74,8 @@ needed); optionally the .NET SDK if the agent should build and test Lunima.
    and adds the Start-menu entry *Lunima Team Control Center*. Releases up to 0.6.0 installed
    per machine into `C:\Program Files\Lunima Team`. Windows does not upgrade those into a per-user
    install, so install a newer release once by hand and start the Control Center from the Start
-   menu; the next update moves the autostart along. Remove the old copy under Settings → Apps.
+   menu; the next update moves the autostart along. Remove the old copy under Settings → Apps
+   (until then its folder stays first on the system PATH for terminals).
 2. Open the Control Center. Its setup assistant checks git / gh / claude and their logins,
    imports an existing configuration (`.env` of the Python issue agent, `agent-loop.json` of
    the old PO loop) into `team.toml`, and enables the agent's autostart (scheduled task

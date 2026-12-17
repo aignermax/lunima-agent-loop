@@ -159,7 +159,11 @@ fn prepare_and_spawn(
         "lunima-team-agent"
     });
     let (ui, daemon) = installed_binaries(&prev_ui)?;
-    let default_home = team_core::paths::Paths::default_root()
+    // A task running plain `run` uses the agent's built-in default, not whatever
+    // LUNIMA_TEAM_HOME this process may have inherited.
+    let builtin = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("lunima-team")) } else { None };
+    let default_home = builtin
+        .or_else(team_core::paths::Paths::default_root)
         .and_then(|d| d.canonicalize().ok())
         .is_some_and(|d| d == home);
     let updates = home.join("updates");
@@ -512,7 +516,13 @@ function Get-OwnTask {{
         $exe = $Matches[1]; $run = $Matches[2]
     }} else {{ $exe = $action.Execute; $run = $action.Arguments }}
     if ((Split-Path -Leaf $exe) -ne 'lunima-team-agent.exe') {{ throw 'Task runs another program' }}
-    if (-not ($run -ceq $agentArgs -or ({default_home} -and $run -ceq 'run'))) {{ throw 'Task belongs to another data folder' }}
+    # `run --home "<folder>"` as register_script writes it; the folder's spelling may differ.
+    if ($run -ceq 'run') {{ $same = {default_home} }}
+    elseif ($run -match '^run --home "([^"]+)"$') {{
+        $full = {{ param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') }}
+        $same = [string]::Equals((& $full $Matches[1]), (& $full $homeDir), [StringComparison]::OrdinalIgnoreCase)
+    }} else {{ $same = $false }}
+    if (-not $same) {{ throw 'Task belongs to another data folder' }}
     [pscustomobject]@{{ Task = $task; Exe = $exe; Run = $run }}
 }}
 try {{
