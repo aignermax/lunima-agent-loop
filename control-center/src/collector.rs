@@ -216,7 +216,7 @@ impl Worker {
             agent_files::read_history(&state, HISTORY_SHOWN),
             agent_files::read_discovered(&state, expiry, now.naive_local()),
             team_core::state::PoState::load(&state),
-            agent_files::agent_running(&state),
+            crate::sys::process::running_agent(&state).is_some(),
         );
         let ux = team_core::state::UxState::load(&state);
         let chats = load_chats(&self.paths);

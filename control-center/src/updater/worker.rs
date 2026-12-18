@@ -3,6 +3,7 @@ use super::{
     model::{self, Pending},
     Status,
 };
+use super::wait::{Decision, Input, Observation, Wait};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -228,75 +229,51 @@ fn apply(
         .map_err(|_| "Einstellungen werden noch gespeichert; bitte erneut versuchen")??;
     let dir = home.join("state");
     let token = format!("{}-{}", std::process::id(), now());
-    let request = dir.join("update-drain.json");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let agent =
-        crate::core::agent_files::agent_pid(&dir).filter(|p| crate::sys::process::is_agent(*p));
-    let write_request = || {
-        team_core::state::write_atomic(
-            &request,
-            serde_json::json!({"token":token,"requested_at":now()})
-                .to_string()
-                .as_bytes(),
-        )
-        .map_err(|e| e.to_string())
-    };
+    let agent = crate::sys::process::running_agent(&dir);
+    let write_request = || team_core::state::request_drain(&dir, &token, now()).map_err(|e| e.to_string());
     write_request()?;
     put(state, Status::Waiting(p.version.clone(), busy(&dir)));
-    let start = Instant::now();
-    let mut refreshed = Instant::now();
-    let mut forced = false;
     let outcome = (|| {
         if let Some(pid) = agent {
+            let start = Instant::now();
+            let mut wait = Wait::default();
+            let mut input = None;
             loop {
-                if !crate::sys::process::is_agent(pid) {
-                    // Acknowledgement is published immediately before exit. Read after
-                    // observing exit so the two checks cannot straddle that publication.
-                    if forced || acknowledged(&dir, &token, pid) {
-                        break;
-                    }
-                    return Err("Agent wurde ohne Update-Bestätigung beendet. Bitte erneut versuchen.".into());
-                }
-                if refreshed.elapsed() > Duration::from_secs(10) {
-                    write_request()?;
-                    if !forced {
-                        put(state, Status::Waiting(p.version.clone(), busy(&dir)));
-                    }
-                    refreshed = Instant::now();
-                }
-                if start.elapsed() > Duration::from_secs(24 * 3600) {
-                    return Err("Agent-Aufgaben laufen noch. Update bleibt vorbereitet.".into());
-                }
-                match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(Command::Cancel) => {
-                        put(state, Status::Postponing);
-                        // withdraw at once: the agent stops draining, nothing renews the request
-                        let _ = std::fs::remove_file(&request);
-                        // an agent that acknowledged a moment earlier exits now; the cleanup
-                        // below starts it again. With our acknowledgement on disk it will
-                        // exit for sure, so wait for that longer than for a mere chance.
-                        let grace = Instant::now();
-                        while crate::sys::process::is_agent(pid) {
-                            let limit = if acknowledged(&dir, &token, pid) { 60 } else { 5 };
-                            if grace.elapsed() >= Duration::from_secs(limit) {
-                                break;
-                            }
-                            std::thread::sleep(Duration::from_millis(200));
+                let alive = crate::sys::process::is_agent(pid);
+                let seen = Observation { alive, acknowledged: team_core::state::drain_acknowledged(&dir, &token, pid), elapsed: start.elapsed() };
+                match wait.step(seen, input.take()) {
+                    Decision::Wait => {}
+                    Decision::Renew { refresh_banner } => {
+                        write_request()?;
+                        if refresh_banner {
+                            put(state, Status::Waiting(p.version.clone(), busy(&dir)));
                         }
-                        return Ok(());
                     }
-                    Ok(Command::Force) if !forced => {
-                        forced = true;
+                    Decision::StopAgent => {
                         put(state, Status::Waiting(p.version.clone(), vec!["Laufende Arbeit wird unterbrochen; der Agent setzt sie nach dem Update fort".into()]));
                         let exe = crate::sys::agent_service::find_exe().ok_or("lunima-team-agent nicht gefunden")?;
                         let info = crate::sys::agent_service::query().ok();
                         crate::sys::agent_service::control(crate::sys::agent_service::Verb::Stop, &exe, info.as_ref(), &dir)?;
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err("Update verschoben; Control Center wurde beendet.".into())
+                    Decision::Withdraw => {
+                        put(state, Status::Postponing);
+                        team_core::state::withdraw_drain(&dir);
                     }
-                    _ => {}
+                    Decision::Drained => break,
+                    Decision::Postponed => return Ok(()),
+                    Decision::Fail(why) => return Err(why.into()),
                 }
+                if wait.postponing() {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                input = match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Command::Cancel) => Some(Input::Postpone),
+                    Ok(Command::Force) => Some(Input::Force),
+                    Ok(Command::Check | Command::Install) | Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Some(Input::Closed),
+                };
             }
         }
         model::verify(&package, p.size, &p.sha256)?;
@@ -324,7 +301,7 @@ fn apply(
     })();
     // only a postponed or failed update gets here (a launched installer exits the UI)
     {
-        let _ = std::fs::remove_file(request);
+        team_core::state::withdraw_drain(&dir);
         // A helper launch failure after successful drain must not leave the team stopped.
         if agent.is_some_and(|pid| !crate::sys::process::is_agent(pid)) {
             if let Some(exe) = crate::sys::agent_service::find_exe() {
@@ -340,26 +317,9 @@ fn apply(
     outcome
 }
 
-fn acknowledged(dir:&Path,token:&str,pid:u32)->bool {
-    std::fs::read(dir.join("update-drained.json")).ok()
-        .and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .is_some_and(|v|v["token"].as_str()==Some(token)&&v["pid"].as_u64()==Some(pid as u64))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_matching_token_and_pid_acknowledge_the_drain() {
-        let dir=tempfile::tempdir().unwrap();let file=dir.path().join("update-drained.json");
-        assert!(!acknowledged(dir.path(),"current",42));
-        for value in ["{}",r#"{"token":"old","pid":42}"#,r#"{"token":"current","pid":41}"#] {
-            std::fs::write(&file,value).unwrap();assert!(!acknowledged(dir.path(),"current",42));
-        }
-        std::fs::write(file,r#"{"token":"current","pid":42}"#).unwrap();
-        assert!(acknowledged(dir.path(),"current",42));
-    }
-
     #[test]
     fn the_waiting_banner_names_what_each_working_role_does() {
         let dir = tempfile::tempdir().unwrap();
@@ -367,7 +327,7 @@ mod tests {
         let since = now.format("%Y-%m-%dT13:08:00%:z").to_string();
         let beat = |role: &str, state: &str, detail: serde_json::Value| {
             let body = serde_json::json!({"role": role, "pid": 1, "state": state, "detail": detail, "since": since, "updated": now.to_rfc3339()});
-            std::fs::write(dir.path().join(format!("status-{role}.json")), body.to_string()).unwrap();
+            std::fs::write(dir.path().join(team_core::state::status_file(role)), body.to_string()).unwrap();
         };
         beat("coder", "working", serde_json::json!({"issue": 345}));
         beat("qa", "idle", serde_json::json!({}));

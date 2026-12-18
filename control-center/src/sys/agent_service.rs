@@ -162,7 +162,7 @@ fn stop(managed: bool, state: &Path) -> Result<(), String> {
         let _ = super::powershell(&format!("Stop-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue"));
     }
     // the task's conhost may leave the daemon behind; a spawned daemon has no task at all
-    if let Some(pid) = crate::core::agent_files::agent_pid(state) {
+    if let Some(pid) = team_core::state::read_agent_pid(state) {
         super::process::terminate(pid);
     }
     if cfg!(windows) {

@@ -5,6 +5,12 @@ pub fn is_agent(pid: u32) -> bool {
     image_name(pid).is_some_and(|n| n.to_lowercase().contains("lunima-team-agent"))
 }
 
+/// The daemon's pid from `state/agent.pid`, if that process is still the team agent.
+pub fn running_agent(state_dir: &std::path::Path) -> Option<u32> {
+    team_core::state::read_agent_pid(state_dir).filter(|pid| is_agent(*pid))
+}
+
+
 #[cfg(windows)]
 fn image_name(pid: u32) -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
@@ -55,5 +61,16 @@ mod tests {
         assert!(image_name(std::process::id()).is_some());
         assert!(!is_agent(std::process::id()));
         assert!(!is_agent(4_294_967));
+    }
+
+    #[test]
+    fn the_pid_file_counts_only_while_it_names_a_running_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(running_agent(dir.path()), None);
+        team_core::state::write_agent_pid(dir.path(), std::process::id()).unwrap();
+        assert_eq!(team_core::state::read_agent_pid(dir.path()), Some(std::process::id()));
+        assert_eq!(running_agent(dir.path()), None, "a live pid of another program is not the agent");
+        team_core::state::write_agent_pid(dir.path(), 4_294_967).unwrap();
+        assert_eq!(running_agent(dir.path()), None);
     }
 }

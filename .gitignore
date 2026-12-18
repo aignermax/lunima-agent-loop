@@ -3,6 +3,8 @@ obj/
 publish/
 logs/
 state/
+# ...but not the source module of the shared state-file contract
+!crates/team-core/src/state/
 agent-loop.json
 .vs/
 

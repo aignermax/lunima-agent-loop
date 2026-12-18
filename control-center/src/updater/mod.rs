@@ -1,6 +1,7 @@
 mod cache;
 mod install;
 mod model;
+mod wait;
 mod worker;
 
 use crate::ui::{theme, widgets};

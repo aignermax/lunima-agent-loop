@@ -12,7 +12,7 @@ pub fn show(ui: &mut Ui, s: &Snapshot) {
     let now = Local::now();
     let week: Vec<_> = history.iter().filter(|h| parse_time(&h.timestamp).is_some_and(|t| now - t < Duration::days(7))).collect();
     let done = week.iter().filter(|h| h.completed).count();
-    let cost: f64 = week.iter().filter_map(|h| h.total_cost_usd).sum();
+    let cost: f64 = week.iter().map(|h| h.total_cost_usd).sum();
     ui.columns(3, |c| {
         stat(&mut c[0], "Läufe (7 Tage)", &week.len().to_string(), "");
         stat(&mut c[1], "Mit PR abgeschlossen", &done.to_string(), "");
@@ -36,7 +36,7 @@ pub fn show(ui: &mut Ui, s: &Snapshot) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let meta = [
                         h.duration_sec.map(|d| format!("{} min", d / 60)),
-                        h.total_cost_usd.map(|c| format!("${c:.2}")),
+                        (h.total_cost_usd > 0.0).then(|| format!("${:.2}", h.total_cost_usd)),
                         Some(h.repository.rsplit('/').next().unwrap_or("").to_string()),
                         h.machine.clone(),
                     ];

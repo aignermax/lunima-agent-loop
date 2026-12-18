@@ -58,7 +58,7 @@ fn live_status(paths: &Paths, cfg: &TeamConfig, role: &str) -> String {
     if let Some(reason) = team_core::state::pause_reason(&paths.state(), role, Local::now()) {
         out.push(format!("paused: {reason}"));
     }
-    match std::fs::read_to_string(paths.state().join(format!("status-{role}.json"))) {
+    match std::fs::read_to_string(paths.state().join(team_core::state::status_file(role))) {
         Ok(hb) => out.push(format!("heartbeat: {}", hb.trim())),
         Err(_) => out.push("no heartbeat yet (the team agent may not be running)".into()),
     }
@@ -478,8 +478,7 @@ mod tests {
     }
 
     fn request_drain(paths: &Paths) {
-        let request = serde_json::json!({"token": "chat-test", "requested_at": Local::now().timestamp()});
-        std::fs::write(paths.state().join("update-drain.json"), request.to_string()).unwrap();
+        team_core::state::request_drain(&paths.state(), "chat-test", team_core::state::unix_now()).unwrap();
     }
 
     #[test]

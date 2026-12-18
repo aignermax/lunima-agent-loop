@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::Value;
+use team_core::state::{CONTROL_FILE, HISTORY_FILE};
 
 #[test]
 fn reads_heartbeats_written_by_the_daemon() {
@@ -53,17 +55,6 @@ fn history_newest_first_with_machine() {
     let h = read_history(dir.path(), 10);
     assert_eq!(h.iter().map(|e| e.number).collect::<Vec<_>>(), vec![2, 1]);
     assert_eq!(h[0].machine.as_deref(), Some("RISCWIN64"));
-}
-
-#[test]
-fn pid_file_tells_whether_the_daemon_runs() {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(!agent_running(dir.path()));
-    std::fs::write(dir.path().join(PID_FILE), std::process::id().to_string()).unwrap();
-    assert_eq!(agent_pid(dir.path()), Some(std::process::id()));
-    assert!(!agent_running(dir.path()), "a live pid of another program is not the agent");
-    std::fs::write(dir.path().join(PID_FILE), "4294967").unwrap();
-    assert!(!agent_running(dir.path()));
 }
 
 #[test]

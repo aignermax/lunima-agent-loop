@@ -10,11 +10,9 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 use team_core::config::TeamConfig;
-use team_core::state::write_atomic;
+use team_core::state::{read_discovered_repos, read_registry, write_atomic, DISCOVERED_REPOS_FILE as REGISTRY, STAMP_FORMAT as STAMP};
 
-pub const REGISTRY: &str = "discovered-repos.json";
 pub const HINTS: &str = "work-hints.json";
-const STAMP: &str = "%Y-%m-%d %H:%M:%S";
 
 fn read_object(path: &Path) -> Map<String, Value> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
@@ -26,10 +24,7 @@ fn stamp_age_ok(v: &Value, key: &str, max: Duration) -> bool {
 
 /// Registry repos seen within `expiry_days`, sorted.
 pub fn active_discovered(state: &Path, expiry_days: i64) -> Vec<String> {
-    let map = read_object(&state.join(REGISTRY));
-    let mut out: Vec<String> = map.iter().filter(|(_, v)| stamp_age_ok(v, "last_seen", Duration::days(expiry_days))).map(|(k, _)| k.clone()).collect();
-    out.sort();
-    out
+    read_discovered_repos(state, expiry_days, Local::now().naive_local())
 }
 
 /// Configured repos (in order) then active discovered ones, case-insensitively unique.
@@ -49,7 +44,7 @@ pub fn effective(cfg: &TeamConfig, state: &Path, coder_only: bool) -> Vec<String
 /// Adds/refreshes repos, then drops entries not seen for `expiry_days`. Returns new ones.
 pub fn update_registry(state: &Path, seen: &BTreeSet<String>, expiry_days: i64) -> Vec<String> {
     let path = state.join(REGISTRY);
-    let mut map = read_object(&path);
+    let mut map = read_registry(state);
     let now = Local::now().format(STAMP).to_string();
     let mut added = Vec::new();
     for r in seen {
@@ -71,7 +66,7 @@ pub fn update_registry(state: &Path, seen: &BTreeSet<String>, expiry_days: i64) 
 /// Drops a repo that can no longer be set up (deleted, access lost).
 pub fn forget(state: &Path, repo: &str) {
     let path = state.join(REGISTRY);
-    let mut map = read_object(&path);
+    let mut map = read_registry(state);
     if map.remove(repo).is_some() {
         let _ = write_atomic(&path, serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default().as_bytes());
     }

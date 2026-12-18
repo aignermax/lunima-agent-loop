@@ -267,7 +267,7 @@ fn the_budget_stops_before_a_stage_that_would_cross_it() {
 fn pause_takes_effect_between_stages_and_is_not_a_failed_attempt() {
     let w = world(FakeLlm::new());
     let ctx = w.ctx("A");
-    let control = ctx.paths.state().join("control.json");
+    let control = ctx.paths.state().join(team_core::state::CONTROL_FILE);
     let w = World {
         llm: Arc::new(FakeLlm::new().then(move |job: &Job| {
             put(&job.cwd, "discovery/evidence/2026-w45.md", EVIDENCE);

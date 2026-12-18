@@ -1,15 +1,15 @@
-//! UI atomically writes `state/update-drain.json`: `{token, requested_at}` (Unix
-//! seconds), renewing the same token every 10 seconds. Requests aged 0..=120 seconds
-//! close daemon admission. Existing jobs finish; manual commands only check admission.
-//! After joining all workers, the supervisor revalidates the lease and atomically
-//! writes `update-drained.json`: `{token, pid}`, then exits successfully. Cancellation
-//! before finalization rebuilds workers in the same process. UI must match token AND
-//! pid and wait for process exit before installing, holding `state/agent.lock`.
+//! The daemon's side of the update handshake (files and lease: `team_core::state::drain`).
+//! A valid request closes admission; existing jobs finish; manual commands only check
+//! admission. After joining all workers, the supervisor revalidates the lease, writes the
+//! acknowledgement and exits successfully. Cancellation before finalization rebuilds the
+//! workers in the same process. The updater must match token AND pid and wait for the
+//! process to exit before installing, holding `state/agent.lock`.
 
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use team_core::state::{acknowledge_drain, remove_drain_ack, unix_now};
 
 #[derive(Default)]
 struct State {
@@ -30,23 +30,8 @@ impl Drop for Work {
     }
 }
 
-fn unix_seconds() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-}
-
-fn parse_request(raw: &str, now: u64) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Request {
-        token: String,
-        requested_at: u64,
-    }
-    let request: Request = serde_json::from_str(raw).ok()?;
-    let age = now.checked_sub(request.requested_at)?;
-    (age <= 120 && !request.token.trim().is_empty()).then_some(request.token)
-}
-
 pub(crate) fn pending(state_dir: &std::path::Path) -> Option<String> {
-    std::fs::read_to_string(state_dir.join("update-drain.json")).ok().and_then(|raw| parse_request(&raw, unix_seconds()))
+    team_core::state::pending_drain(state_dir, unix_now())
 }
 
 impl Drain {
@@ -100,11 +85,10 @@ impl Drain {
         if pending(&self.state_dir).as_ref() != Some(token) {
             return Ok(false);
         }
-        let ack = serde_json::json!({"token": token, "pid": std::process::id()});
-        team_core::state::write_atomic(&self.state_dir.join("update-drained.json"), ack.to_string().as_bytes())?;
+        acknowledge_drain(&self.state_dir, token, std::process::id())?;
         if pending(&self.state_dir).as_ref() != Some(token) {
             // Cancellation must resume workers even if the UI already removed the ack.
-            let _ = std::fs::remove_file(self.state_dir.join("update-drained.json"));
+            remove_drain_ack(&self.state_dir);
             return Ok(false);
         }
         Ok(true)
@@ -117,13 +101,13 @@ mod tests {
     use serde_json::json;
 
     fn request(dir: &std::path::Path, token: &str, requested_at: u64) {
-        std::fs::write(dir.join("update-drain.json"), json!({"token": token, "requested_at": requested_at}).to_string()).unwrap();
+        std::fs::write(dir.join(team_core::state::UPDATE_DRAIN_FILE), json!({"token": token, "requested_at": requested_at}).to_string()).unwrap();
     }
 
     #[test]
     fn malformed_stale_and_future_requests_do_not_block_work() {
         let dir = tempfile::tempdir().unwrap();
-        let now = unix_seconds();
+        let now = unix_now();
         let drain = Drain::new(dir.path().to_owned());
         for raw in [
             "{".to_string(),
@@ -134,19 +118,14 @@ mod tests {
             json!({"token": "t", "requested_at": now - 121}).to_string(),
             json!({"token": "t", "requested_at": now + 60}).to_string(),
         ] {
-            std::fs::write(dir.path().join("update-drain.json"), raw).unwrap();
+            std::fs::write(dir.path().join(team_core::state::UPDATE_DRAIN_FILE), raw).unwrap();
             assert!(drain.try_start().is_some());
             assert!(!drain.draining());
         }
         assert!(drain.acknowledge().is_err());
-        assert!(!dir.path().join("update-drained.json").exists());
+        assert!(!dir.path().join(team_core::state::UPDATE_DRAINED_FILE).exists());
     }
 
-    #[test]
-    fn request_boundary_is_120_seconds() {
-        assert_eq!(parse_request(r#"{"token":"boundary","requested_at":880}"#, 1000), Some("boundary".into()));
-        assert_eq!(parse_request(r#"{"token":"expired","requested_at":879}"#, 1000), None);
-    }
 
     #[test]
     fn drain_blocks_new_work_and_ack_waits_for_every_inflight_job() {
@@ -154,16 +133,15 @@ mod tests {
         let drain = Drain::new(dir.path().to_owned());
         let role = drain.try_start().unwrap();
         let chat = drain.try_start().unwrap();
-        request(dir.path(), "update-42", unix_seconds());
+        request(dir.path(), "update-42", unix_now());
         assert!(drain.try_start().is_none());
         assert!(drain.acknowledge().is_err());
         drop(role);
         assert!(drain.acknowledge().is_err());
-        assert!(!dir.path().join("update-drained.json").exists());
+        assert!(!dir.path().join(team_core::state::UPDATE_DRAINED_FILE).exists());
         drop(chat);
         drain.acknowledge().unwrap();
-        let ack: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("update-drained.json")).unwrap()).unwrap();
-        assert_eq!(ack, json!({"token": "update-42", "pid": std::process::id()}));
+        assert!(team_core::state::drain_acknowledged(dir.path(), "update-42", std::process::id()));
         assert!(drain.try_start().is_none(), "acknowledgement must never reopen admission");
     }
 
@@ -171,12 +149,12 @@ mod tests {
     fn removed_request_keeps_old_workers_closed_but_cancels_ack() {
         let dir = tempfile::tempdir().unwrap();
         let drain = Drain::new(dir.path().to_owned());
-        request(dir.path(), "original", unix_seconds());
+        request(dir.path(), "original", unix_now());
         assert!(drain.draining());
-        std::fs::remove_file(dir.path().join("update-drain.json")).unwrap();
+        std::fs::remove_file(dir.path().join(team_core::state::UPDATE_DRAIN_FILE)).unwrap();
         assert!(drain.try_start().is_none());
         assert!(!drain.acknowledge().unwrap());
-        assert!(!dir.path().join("update-drained.json").exists());
+        assert!(!dir.path().join(team_core::state::UPDATE_DRAINED_FILE).exists());
         let restarted = Drain::new(dir.path().to_owned());
         assert!(restarted.try_start().is_some());
     }
@@ -186,11 +164,11 @@ mod tests {
         for replacement in ["different", "original"] {
             let dir = tempfile::tempdir().unwrap();
             let drain = Drain::new(dir.path().to_owned());
-            request(dir.path(), "original", unix_seconds());
+            request(dir.path(), "original", unix_now());
             assert!(drain.draining());
-            request(dir.path(), replacement, if replacement == "original" { unix_seconds() - 121 } else { unix_seconds() });
+            request(dir.path(), replacement, if replacement == "original" { unix_now() - 121 } else { unix_now() });
             assert!(!drain.acknowledge().unwrap());
-            assert!(!dir.path().join("update-drained.json").exists());
+            assert!(!dir.path().join(team_core::state::UPDATE_DRAINED_FILE).exists());
         }
     }
 
@@ -199,11 +177,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let drain = Drain::new(dir.path().to_owned());
         let work = drain.try_start().unwrap();
-        request(dir.path(), "long-job", unix_seconds());
+        request(dir.path(), "long-job", unix_now());
         assert!(drain.draining());
-        request(dir.path(), "long-job", unix_seconds() - 121);
+        request(dir.path(), "long-job", unix_now() - 121);
         assert!(drain.acknowledge().is_err());
-        request(dir.path(), "long-job", unix_seconds());
+        request(dir.path(), "long-job", unix_now());
         drop(work);
         assert!(drain.acknowledge().unwrap());
     }
@@ -215,7 +193,7 @@ mod tests {
         let waiting = drain.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || tx.send(waiting.wait(std::time::Duration::from_secs(600))).unwrap());
-        request(dir.path(), "wake", unix_seconds());
+        request(dir.path(), "wake", unix_now());
         assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
         worker.join().unwrap();
     }
@@ -225,7 +203,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let drain = Drain::new(dir.path().to_owned());
         let current = drain.try_start().unwrap();
-        request(dir.path(), "race", unix_seconds());
+        request(dir.path(), "race", unix_now());
         std::thread::scope(|scope| {
             for _ in 0..12 {
                 let drain = &drain;
