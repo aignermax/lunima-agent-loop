@@ -147,6 +147,16 @@ impl Handle {
     }
 }
 
+/// Opens a URL or folder with the system handler, at once (not queued behind a refresh).
+/// The UI's only way to the operating system besides `Action`s.
+pub fn open(target: &str) {
+    crate::sys::open(target);
+}
+
+pub fn open_path(path: &std::path::Path) {
+    crate::sys::open_path(path);
+}
+
 /// Starts the worker thread. `on_change` is called after every update (repaint + tray).
 pub fn start(paths: Paths, on_change: Arc<dyn Fn() + Send + Sync>) -> Handle {
     let shared = Arc::new(Shared { update_preparing: std::sync::atomic::AtomicBool::new(false), snapshot: Mutex::new(Snapshot::empty(paths.clone())), notice: Mutex::new(None), busy: Mutex::new(None) });
@@ -216,7 +226,7 @@ impl Worker {
             agent_files::read_history(&state, HISTORY_SHOWN),
             agent_files::read_discovered(&state, expiry, now.naive_local()),
             team_core::state::PoState::load(&state),
-            agent_files::agent_running(&state),
+            crate::sys::process::running_agent(&state).is_some(),
         );
         let ux = team_core::state::UxState::load(&state);
         let chats = load_chats(&self.paths);

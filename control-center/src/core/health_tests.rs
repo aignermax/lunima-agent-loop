@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::agent_files::Heartbeat;
 use crate::core::setup::SetupCheck;
-use crate::sys::agent_service::ServiceInfo;
+use crate::core::service::ServiceInfo;
 use team_core::config::TeamConfig;
 use team_core::paths::Paths;
 use team_core::state::PoState;

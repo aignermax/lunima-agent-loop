@@ -7,6 +7,7 @@
 //! simply spawned in the background.
 
 use super::{hidden, run};
+pub use crate::core::service::{ServiceInfo, Verb};
 use std::path::{Path, PathBuf};
 
 pub const TASK_NAME: &str = "LunimaTeamAgent";
@@ -33,21 +34,6 @@ fn run_args() -> String {
 pub fn once_command(exe: &Path, role: &str) -> String {
     let home = HOME.get().map(|h| format!(" --home \"{}\"", h.display())).unwrap_or_default();
     format!("\"{}\" once {role}{home}", exe.display())
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ServiceInfo {
-    /// starts with the user's session (task exists / unit enabled)
-    pub autostart: bool,
-    /// task state (Ready/Running/Disabled) or unit state (active/inactive/failed)
-    pub state: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Verb {
-    Start,
-    Stop,
-    Restart,
 }
 
 /// The daemon next to this app (installed side by side), else on PATH.
@@ -162,7 +148,7 @@ fn stop(managed: bool, state: &Path) -> Result<(), String> {
         let _ = super::powershell(&format!("Stop-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue"));
     }
     // the task's conhost may leave the daemon behind; a spawned daemon has no task at all
-    if let Some(pid) = crate::core::agent_files::agent_pid(state) {
+    if let Some(pid) = team_core::state::read_agent_pid(state) {
         super::process::terminate(pid);
     }
     if cfg!(windows) {

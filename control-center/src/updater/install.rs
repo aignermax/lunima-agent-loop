@@ -122,9 +122,9 @@ pub fn launch(package: &Path, home: &Path, token: &str, restart_agent: bool) -> 
         {
             let _ = log.write_all(message.as_bytes());
         }
-        for file in ["update-drain.json", "update-drained.json"] {
-            let _ = fs::remove_file(home.join("state").join(file));
-        }
+        let state = home.join("state");
+        team_core::state::withdraw_drain(&state);
+        team_core::state::remove_drain_ack(&state);
         if restart_agent {
             let _ = recover_daemon(home);
         }
@@ -351,16 +351,7 @@ fn recover_daemon(home: &Path) -> Result<(), String> {
 // Product registration is tied to the installer's stable UpgradeCode, rather
 // than an unrelated/untrusted ARP display name. ProductState 5 = installed.
 #[cfg(windows)]
-const MSI_REGISTERED: &str = r#"$ErrorActionPreference = 'Stop'
-$i = New-Object -ComObject WindowsInstaller.Installer
-$get = [System.Reflection.BindingFlags]::GetProperty
-$products = $i.GetType().InvokeMember('RelatedProducts', $get, $null, $i, @('{5B151487-3B93-4F4E-A46C-3C0B2D0549AE}'))
-foreach ($p in $products) {
-    $state = $i.GetType().InvokeMember('ProductState', $get, $null, $i, @($p))
-    if ($state -eq 5) { 'registered'; exit 0 }
-}
-exit 1
-"#;
+const MSI_REGISTERED: &str = include_str!("scripts/msi-registered.ps1");
 
 fn windows_eligible(exe: &str, install_dirs: &[String], registered: bool) -> bool {
     let normalize = |s: &str| {
@@ -375,6 +366,7 @@ fn windows_eligible(exe: &str, install_dirs: &[String], registered: bool) -> boo
                 == format!("{}\\lunima-po.exe", normalize(dir).trim_end_matches('\\'))
         })
 }
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the guard is unit-tested on every platform
 fn linux_eligible(exe: &str, registered: bool) -> bool {
     registered && exe == "/usr/bin/lunima-po"
 }
@@ -424,263 +416,78 @@ struct Install<'a> {
     handoff: &'a str,
 }
 
+const WINDOWS_HELPER: &str = include_str!("scripts/install-helper.ps1");
+const LINUX_HELPER: &str = include_str!("scripts/install-helper.sh");
+
+/// Fills the `{{name}}` placeholders of a helper script. The names given must be exactly
+/// the template's placeholders: a typo on either side is a bug, not an empty string. Values
+/// are inserted in one pass, so a value containing `{{` is never read as a placeholder.
+fn render(template: &str, values: &[(&str, String)]) -> String {
+    let mut out = String::with_capacity(template.len() + 1024);
+    let mut used = std::collections::BTreeSet::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let end = rest[start..].find("}}").map(|e| start + e).expect("unterminated placeholder in helper script");
+        let name = &rest[start + 2..end];
+        let value = values.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no value for placeholder {{{{{name}}}}}"));
+        out.push_str(&rest[..start]);
+        out.push_str(&value.1);
+        used.insert(name);
+        rest = &rest[end + 2..];
+    }
+    out.push_str(rest);
+    let unused: Vec<_> = values.iter().map(|(n, _)| *n).filter(|n| !used.contains(n)).collect();
+    assert!(unused.is_empty(), "helper script has no placeholder for {unused:?}");
+    out
+}
+
+/// The shared state files the helpers clear or lock, quoted for the shell.
+fn state_files(quote: fn(&str) -> String) -> [(&'static str, String); 3] {
+    use team_core::state::{AGENT_LOCK_FILE, UPDATE_DRAINED_FILE, UPDATE_DRAIN_FILE};
+    [("drain_file", quote(UPDATE_DRAIN_FILE)), ("drained_file", quote(UPDATE_DRAINED_FILE)), ("agent_lock", quote(AGENT_LOCK_FILE))]
+}
+
 fn windows_script(i: &Install<'_>) -> String {
     let log = Path::new(i.home).join("updates").join("install.log");
     let log = log.to_string_lossy();
-    let msi_args = format!(
-        "/i {} /passive /norestart /L*+v {}",
-        windows_arg(i.package),
-        windows_arg(&log)
-    );
+    let msi_args = format!("/i {} /passive /norestart /L*+v {}", windows_arg(i.package), windows_arg(&log));
     let ui_args = format!("--home {} --updated-relaunch", windows_arg(i.home));
     let agent_args = format!("run --home {}", windows_arg(i.home));
-    format!(
-        r#"$ErrorActionPreference = 'Stop'
-$homeDir = {home}
-$token = {token}
-$log = Join-Path $homeDir 'updates/install.log'
-$failed = Join-Path $homeDir 'updates/install-failed'
-$pending = Join-Path $homeDir 'updates/pending.json'
-$ready = Join-Path $homeDir {ready}
-$abort = Join-Path $homeDir {abort}
-$guard = $null
-$uiExited = $false
-$ok = $false
-function Log([string]$message) {{
-    try {{ Add-Content -LiteralPath $log -Value ((Get-Date -Format o) + ' ' + $message) -Encoding UTF8 }} catch {{}}
-}}
-function Clear-Drain {{
-    foreach ($name in @('update-drain.json', 'update-drained.json')) {{
-        $path = Join-Path $homeDir ('state/' + $name)
-        if (Test-Path -LiteralPath $path) {{ Remove-Item -LiteralPath $path -ErrorAction Stop }}
-    }}
-}}
-try {{
-    $guard = [IO.File]::Open((Join-Path $homeDir 'state/agent.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
-    $lockDeadline = (Get-Date).AddSeconds(10)
-    while ($true) {{
-        if (Test-Path -LiteralPath $abort) {{ throw 'Installer handoff cancelled' }}
-        try {{ $guard.Lock(0, 1); break }} catch [IO.IOException] {{
-            if ((Get-Date) -ge $lockDeadline) {{ throw 'Agent lock is still held; installation was not started' }}
-            Start-Sleep -Milliseconds 50
-        }}
-    }}
-    # This byte-range overlaps Rust File::try_lock's whole-file LockFileEx.
-    # Keep the handle alive through MSI and all drain/pending cleanup.
-    [IO.File]::WriteAllText($ready, $token, (New-Object Text.UTF8Encoding($false)))
-    Log ('Waiting for Control Center; update ' + $token)
-    while ($true) {{
-        if (Test-Path -LiteralPath $abort) {{ throw 'Installer handoff cancelled' }}
-        try {{ Wait-Process -Id {pid} -Timeout 1 -ErrorAction Stop; break }} catch {{
-            if ($_.FullyQualifiedErrorId -like 'NoProcessFoundForGivenId,*') {{ break }}
-            if ($_.FullyQualifiedErrorId -like 'ProcessNotTerminated,*') {{ continue }}
-            throw
-        }}
-    }}
-    $uiExited = $true
-    if (Test-Path -LiteralPath $abort) {{ throw 'Installer handoff cancelled' }}
-    # Per-user package: no elevation, no prompt; /passive shows progress without asking anything.
-    Log 'Starting MSI installer'
-    $installer = Start-Process -FilePath 'msiexec.exe' -ArgumentList {msi_args} -Wait -PassThru -ErrorAction Stop
-    if ($installer.ExitCode -notin @(0, 1641, 3010)) {{ throw ('MSI failed or cancelled: exit ' + $installer.ExitCode) }}
-    Clear-Drain
-    if (Test-Path -LiteralPath $failed) {{ Remove-Item -LiteralPath $failed -ErrorAction Stop }}
-    # Commit success before any relaunch, so startup cannot retry this package.
-    if (Test-Path -LiteralPath $pending) {{ Remove-Item -LiteralPath $pending -ErrorAction Stop }}
-    $ok = $true
-    Log 'Installation succeeded'
-}} catch {{
-    $failure = 'Installation failed/cancelled: ' + $_.Exception.Message
-    Log $failure
-    try {{ Set-Content -LiteralPath $failed -Value ($token + [Environment]::NewLine + $failure) -Encoding UTF8 }} catch {{ Log ('Could not write failure marker: ' + $_) }}
-    try {{ Clear-Drain }} catch {{ Log ('Could not clear drain state: ' + $_) }}
-}} finally {{
-    if ($guard) {{ $guard.Dispose() }}
-}}
-# After success the team runs from the installed folder (it may have moved there from an
-# old location); after a failure the previous binaries come back.
-if ($ok) {{ $daemon = {daemon}; $ui = {ui} }} else {{ $daemon = {prev_daemon}; $ui = {prev_ui} }}
-$agentArgs = {agent_args}
-# The autostart task belongs to this data folder when it runs `run --home <this folder>`, or a
-# plain `run` while this is the default folder. Such a task is pointed at $daemon after a
-# successful install; a task of another folder is never touched or started.
-function Get-OwnTask {{
-    $task = Get-ScheduledTask -TaskName 'LunimaTeamAgent' -ErrorAction SilentlyContinue
-    if (-not $task -or @($task.Actions).Count -ne 1) {{ return $null }}
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($task.Principal.UserId -notin @($user.Name, $user.User.Value, $env:USERNAME)) {{ throw 'Task belongs to a different user' }}
-    $action = $task.Actions[0]
-    $conhost = $action.Execute -in @('conhost.exe', (Join-Path $env:SystemRoot 'System32/conhost.exe'))
-    if ($conhost) {{
-        if ($action.Arguments -notmatch '^--headless\s+"([^"]+)"\s+(run.*)$') {{ throw 'Task arguments not recognised' }}
-        $exe = $Matches[1]; $run = $Matches[2]
-    }} else {{ $exe = $action.Execute; $run = $action.Arguments }}
-    if ((Split-Path -Leaf $exe) -ne 'lunima-team-agent.exe') {{ throw 'Task runs another program' }}
-    # `run --home "<folder>"` as register_script writes it; the folder's spelling may differ.
-    if ($run -ceq 'run') {{ $same = {default_home} }}
-    elseif ($run -match '^run --home "([^"]+)"$') {{
-        $full = {{ param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') }}
-        $same = [string]::Equals((& $full $Matches[1]), (& $full $homeDir), [StringComparison]::OrdinalIgnoreCase)
-    }} else {{ $same = $false }}
-    if (-not $same) {{ throw 'Task belongs to another data folder' }}
-    [pscustomobject]@{{ Task = $task; Exe = $exe; Run = $run }}
-}}
-try {{
-    $own = Get-OwnTask
-    if ($ok -and $own -and -not [string]::Equals($own.Exe, $daemon, [StringComparison]::OrdinalIgnoreCase)) {{
-        $moved = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ('--headless "' + $daemon + '" ' + $own.Run) -WorkingDirectory (Split-Path -Parent $daemon)
-        Set-ScheduledTask -TaskName 'LunimaTeamAgent' -Action $moved -ErrorAction Stop | Out-Null
-        Log ('Autostart task now runs ' + $daemon)
-        $own.Exe = $daemon
-    }}
-}} catch {{ Log ('Autostart task unchanged: ' + $_); $own = $null }}
-try {{
-    # Start with the session (Run key) follows the Control Center to its new folder.
-    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    $entry = (Get-ItemProperty -LiteralPath $runKey -Name 'LunimaPOCenter' -ErrorAction SilentlyContinue).LunimaPOCenter
-    $wanted = '"' + $ui + '" --tray'
-    if ($ok -and $entry -and $entry -ne $wanted) {{
-        Set-ItemProperty -LiteralPath $runKey -Name 'LunimaPOCenter' -Value $wanted -ErrorAction Stop
-        Log ('Start with Windows now runs ' + $ui)
-    }}
-}} catch {{ Log ('Start with Windows unchanged: ' + $_) }}
-if ({restart}) {{
-    $started = $false
-    try {{
-        if ($own -and $own.Task.State -ne 'Disabled' -and [string]::Equals($own.Exe, $daemon, [StringComparison]::OrdinalIgnoreCase)) {{
-            Start-ScheduledTask -TaskName 'LunimaTeamAgent' -ErrorAction Stop
-            $started = $true
-        }}
-    }} catch {{ Log ('Task restart unavailable: ' + $_) }}
-    if (-not $started) {{
-        try {{ Start-Process -FilePath $daemon -ArgumentList $agentArgs -WindowStyle Hidden -ErrorAction Stop }} catch {{ Log ('Daemon restart failed: ' + $_) }}
-    }}
-}}
-if ($uiExited) {{
-    try {{ Start-Process -FilePath $ui -ArgumentList {ui_args} -WindowStyle Hidden -ErrorAction Stop }} catch {{ Log ('Control Center relaunch failed: ' + $_) }}
-}}
-if (-not $ok) {{ exit 1 }}
-"#,
-        home = ps_quote(i.home),
-        token = ps_quote(i.token),
-        pid = i.ui_pid,
-        ready = ps_quote(&format!("updates/{}.ready", i.handoff)),
-        abort = ps_quote(&format!("updates/{}.abort", i.handoff)),
-        msi_args = ps_quote(&msi_args),
-        restart = if i.restart_agent { "$true" } else { "$false" },
-        daemon = ps_quote(i.daemon),
-        prev_daemon = ps_quote(i.prev_daemon),
-        agent_args = ps_quote(&agent_args),
-        default_home = if i.default_home { "$true" } else { "$false" },
-        ui = ps_quote(i.ui),
-        prev_ui = ps_quote(i.prev_ui),
-        ui_args = ps_quote(&ui_args)
-    )
+    let flag = |b: bool| if b { "$true" } else { "$false" }.to_string();
+    let mut values = vec![
+        ("home", ps_quote(i.home)),
+        ("token", ps_quote(i.token)),
+        ("pid", i.ui_pid.to_string()),
+        ("ready", ps_quote(&format!("updates/{}.ready", i.handoff))),
+        ("abort", ps_quote(&format!("updates/{}.abort", i.handoff))),
+        ("msi_args", ps_quote(&msi_args)),
+        ("restart", flag(i.restart_agent)),
+        ("daemon", ps_quote(i.daemon)),
+        ("prev_daemon", ps_quote(i.prev_daemon)),
+        ("agent_args", ps_quote(&agent_args)),
+        ("default_home", flag(i.default_home)),
+        ("ui", ps_quote(i.ui)),
+        ("prev_ui", ps_quote(i.prev_ui)),
+        ("ui_args", ps_quote(&ui_args)),
+    ];
+    values.extend(state_files(ps_quote));
+    render(WINDOWS_HELPER, &values)
 }
 
 fn linux_script(i: &Install<'_>) -> String {
-    format!(
-        r#"#!/bin/sh
-# This supervisor stays in the original user's session. Only dpkg elevates.
-home={home}
-package={package}
-token={token}
-ui={ui}
-daemon={daemon}
-ui_pid={pid}
-restart={restart}
-ready="$home/updates/"{ready}
-abort="$home/updates/"{abort}
-ui_exited=0
-ok=0
-exec >> "$home/updates/install.log" 2>&1
-log() {{ printf '%s %s\n' "$(date -Iseconds)" "$*"; }}
-clear_drain() {{ rm -f -- "$home/state/update-drain.json" "$home/state/update-drained.json"; }}
-failed() {{
-    log "Installation failed/cancelled: $1"
-    printf '%s\n%s\n' "$token" "$1" > "$home/updates/install-failed"
-    clear_drain
-}}
-perform_install() {{
-    exec 9>> "$home/state/agent.lock" || return 1
-    # Rust File::try_lock uses flock on Linux. Hold the same inode/lock,
-    # even if the drain request's freshness window expires during dpkg.
-    flock -x -w 10 9 || return 1
-    [ ! -e "$abort" ] || return 1
-    printf '%s' "$token" > "$ready" || return 1
-    log "Waiting for Control Center; update $token"
-    while kill -0 "$ui_pid" 2>/dev/null; do
-        [ ! -e "$abort" ] || return 1
-        sleep 0.2
-    done
-    ui_exited=1
-    [ ! -e "$abort" ] || return 1
-    log 'Starting elevated Debian installer'
-    pkexec /usr/bin/dpkg --install "$package" || return $?
-    clear_drain && rm -f -- "$home/updates/install-failed" && rm -f -- "$home/updates/pending.json"
-}}
-if perform_install; then
-    ok=1
-    log 'Installation succeeded'
-else
-    status=$?
-    failed "dpkg/pkexec exit $status"
-fi
-# Release before either the old or the new daemon can acquire agent.lock.
-flock -u 9 2>/dev/null || :
-exec 9>&-
-unit_matches() {{
-    # Accept the shipped default-home action only when the user manager's
-    # environment agrees. Unusual/custom units fall back to explicit argv.
-    action=$(systemctl --user show -p ExecStart --value lunima-team-agent.service 2>/dev/null) || return 1
-    case "$action" in
-        "{{ path=$daemon ; argv[]=$daemon run ; ignore_errors=no ; "*) ;;
-        *) return 1;;
-    esac
-    environment=$(systemctl --user show -p Environment --value lunima-team-agent.service 2>/dev/null) || return 1
-    case "$environment" in *LUNIMA_TEAM_HOME=*|*XDG_DATA_HOME=*|*HOME=*) return 1;; esac
-    files=$(systemctl --user show -p EnvironmentFiles --value lunima-team-agent.service 2>/dev/null) || return 1
-    [ -z "$files" ] || return 1
-    manager=$(systemctl --user show-environment 2>/dev/null) || return 1
-    manager_home= manager_xdg= manager_lunima=
-    # Do not eval systemd's quoted environment output. A quoted/special path
-    # cannot match and therefore safely takes the direct-start route.
-    while IFS= read -r line; do
-        case "$line" in
-            HOME=*) manager_home=${{line#HOME=}};;
-            XDG_DATA_HOME=*) manager_xdg=${{line#XDG_DATA_HOME=}};;
-            LUNIMA_TEAM_HOME=*) manager_lunima=${{line#LUNIMA_TEAM_HOME=}};;
-        esac
-    done <<EOF
-$manager
-EOF
-    expected=${{manager_lunima:-${{manager_xdg:-$manager_home/.local/share}}/lunima-team}}
-    [ -n "$manager_home" ] && [ "$expected" = "$home" ]
-}}
-if [ "$restart" = 1 ]; then
-    started=0
-    if unit_matches; then
-        if systemctl --user start lunima-team-agent.service; then started=1; fi
-    fi
-    if [ "$started" = 0 ]; then
-        "$daemon" run --home "$home" </dev/null >> "$home/updates/install.log" 2>&1 &
-    fi
-fi
-if [ "$ui_exited" = 1 ]; then
-    "$ui" --home "$home" --updated-relaunch </dev/null >> "$home/updates/install.log" 2>&1 &
-fi
-[ "$ok" = 1 ]
-"#,
-        home = sh_quote(i.home),
-        package = sh_quote(i.package),
-        token = sh_quote(i.token),
-        ui = sh_quote(i.ui),
-        daemon = sh_quote(i.daemon),
-        pid = i.ui_pid,
-        restart = u8::from(i.restart_agent),
-        ready = sh_quote(&format!("{}.ready", i.handoff)),
-        abort = sh_quote(&format!("{}.abort", i.handoff))
-    )
+    let mut values = vec![
+        ("home", sh_quote(i.home)),
+        ("package", sh_quote(i.package)),
+        ("token", sh_quote(i.token)),
+        ("ui", sh_quote(i.ui)),
+        ("daemon", sh_quote(i.daemon)),
+        ("pid", i.ui_pid.to_string()),
+        ("restart", u8::from(i.restart_agent).to_string()),
+        ("ready", sh_quote(&format!("{}.ready", i.handoff))),
+        ("abort", sh_quote(&format!("{}.abort", i.handoff))),
+    ];
+    values.extend(state_files(sh_quote));
+    render(LINUX_HELPER, &values)
 }
 
 #[cfg(test)]

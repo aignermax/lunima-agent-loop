@@ -182,10 +182,10 @@ fn status() -> i32 {
 /// Holds `state/agent.lock` for the life of the process (OS file lock: released on crash).
 fn single_instance(p: &Paths) -> Option<std::fs::File> {
     let _ = p.ensure();
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p.state().join("agent.lock")).ok()?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p.state().join(team_core::state::AGENT_LOCK_FILE)).ok()?;
     file.try_lock().ok()?;
     // the lock file itself is unreadable for others on Windows: the pid goes next to it
-    let _ = std::fs::write(p.state().join("agent.pid"), std::process::id().to_string());
+    let _ = team_core::state::write_agent_pid(&p.state(), std::process::id());
     Some(file)
 }
 
@@ -260,14 +260,15 @@ mod update_drain_tests {
         let paths = Paths::new(dir.path());
         paths.ensure().unwrap();
         TeamConfig::default().save(&paths.config()).unwrap();
-        std::fs::write(paths.state().join("update-drain.json"), serde_json::json!({"token": "once-test", "requested_at": chrono::Local::now().timestamp()}).to_string()).unwrap();
+        let now = team_core::state::unix_now();
+        team_core::state::request_drain(&paths.state(), "once-test", now).unwrap();
         let previous = std::env::var_os(team_core::paths::ENV_HOME);
         std::env::set_var(team_core::paths::ENV_HOME, dir.path());
         // Unknown role prevents any external work if the guard regresses.
         let code = once("unknown-test-role");
-        std::fs::write(paths.state().join("update-drain.json"), serde_json::json!({"token": "expired", "requested_at": chrono::Local::now().timestamp() - 121}).to_string()).unwrap();
+        team_core::state::request_drain(&paths.state(), "expired", now - team_core::state::DRAIN_LEASE_SECS - 1).unwrap();
         let stale_code = once("unknown-test-role");
-        std::fs::write(paths.state().join("update-drain.json"), "{").unwrap();
+        std::fs::write(paths.state().join(team_core::state::UPDATE_DRAIN_FILE), "{").unwrap();
         let malformed_code = once("unknown-test-role");
         match previous {
             Some(value) => std::env::set_var(team_core::paths::ENV_HOME, value),
@@ -276,7 +277,7 @@ mod update_drain_tests {
         assert_eq!(code, 3);
         assert_eq!(stale_code, 2, "expired requests must not block manual startup");
         assert_eq!(malformed_code, 2, "malformed requests must not block manual startup");
-        assert!(!paths.state().join("update-drained.json").exists(), "manual commands must not acknowledge daemon draining");
+        assert!(!paths.state().join(team_core::state::UPDATE_DRAINED_FILE).exists(), "manual commands must not acknowledge daemon draining");
     }
 }
 

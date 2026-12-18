@@ -258,7 +258,7 @@ pub fn recent_tasks(ui: &mut Ui, s: &Snapshot) {
                         match &e.pr_url {
                             Some(url) => {
                                 if ui.add(egui::Label::new(title.color(theme::ACCENT)).truncate().sense(egui::Sense::click())).on_hover_text(url).clicked() {
-                                    crate::sys::open(url);
+                                    crate::collector::open(url);
                                 }
                             }
                             None => {

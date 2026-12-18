@@ -5,3 +5,5 @@ packaging/**/*.png binary
 # the files bootstrapped into the product repo expect LF)
 crates/*/assets/** text eol=lf
 crates/*/prompts/** text eol=lf
+# installer helper scripts, embedded via include_str! and run by sh / PowerShell
+control-center/src/updater/scripts/** text eol=lf

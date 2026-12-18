@@ -11,7 +11,7 @@ use crate::core::digest::{self, Event, EventKind};
 use crate::core::health::{Check, Fix, Health, Level};
 use crate::core::logs::{Outcome, PO_ROLE};
 use crate::core::snapshot::{relative, Snapshot};
-use crate::sys::agent_service::Verb;
+use crate::core::service::Verb;
 use chrono::{DateTime, Duration, Local};
 use eframe::egui::{self, RichText, Ui};
 use team_core::chat::AgendaItem;
@@ -210,7 +210,7 @@ fn po_report(ui: &mut Ui, s: &Snapshot, repo: &str, now: DateTime<Local>, target
         });
         ui.add_space(6.0);
         if let Some(url) = super::message_text::show_in_repo(ui, entry.pass.summary.as_deref().unwrap_or_default(), Some(repo)) {
-            crate::sys::open(&url);
+            crate::collector::open(&url);
         }
     });
 }
@@ -289,7 +289,7 @@ fn timeline(ui: &mut Ui, events: &[Event], now: DateTime<Local>, target: &mut Op
 fn title_link(ui: &mut Ui, title: &str, url: &str) {
     let link = ui.add(egui::Label::new(RichText::new(title).color(theme::ACCENT)).truncate().sense(egui::Sense::click()));
     if link.on_hover_text(url).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        crate::sys::open(url);
+        crate::collector::open(url);
     }
 }
 

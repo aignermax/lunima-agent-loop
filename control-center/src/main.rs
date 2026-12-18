@@ -13,6 +13,7 @@ mod collector;
 mod memory_worker;
 mod screenshot;
 mod core;
+mod layers;
 mod sys;
 mod tray;
 mod ui;

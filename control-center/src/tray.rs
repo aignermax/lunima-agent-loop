@@ -1,7 +1,7 @@
 //! Tray icon: status colour at a glance, quick actions in the menu.
 
 use crate::collector::{Action, Handle};
-use crate::sys::agent_service::Verb;
+use crate::core::service::Verb;
 use crate::core::health::{self, Level};
 use crate::ui::theme;
 use crate::win;

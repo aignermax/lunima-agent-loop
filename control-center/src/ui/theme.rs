@@ -65,9 +65,9 @@ fn visuals() -> Visuals {
     v.override_text_color = Some(TEXT);
     v.hyperlink_color = ACCENT;
     v.selection.bg_fill = tint(ACCENT, 90);
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     v.window_corner_radius = CornerRadius::same(RADIUS);
-    v.window_stroke = Stroke::new(1.0, BORDER);
+    v.window_stroke = Stroke::new(1.0_f32, BORDER);
     let w = &mut v.widgets;
     for (state, fill) in [
         (&mut w.inactive, Color32::from_rgb(0x22, 0x25, 0x2D)),
@@ -77,11 +77,11 @@ fn visuals() -> Visuals {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.corner_radius = CornerRadius::same(6);
-        state.bg_stroke = Stroke::new(1.0, BORDER);
-        state.fg_stroke = Stroke::new(1.0, TEXT);
+        state.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        state.fg_stroke = Stroke::new(1.0_f32, TEXT);
     }
-    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.noninteractive.corner_radius = CornerRadius::same(6);
     v
 }
@@ -89,7 +89,7 @@ fn visuals() -> Visuals {
 pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(CARD_PAD))
 }

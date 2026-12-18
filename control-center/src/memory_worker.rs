@@ -3,7 +3,6 @@
 //! history. Separate from the other two workers for the same reason they are separate.
 
 use crate::collector::Shared;
-use crate::core::agent_files;
 use crate::core::memory::{self, Input};
 use crate::core::memory_history::History;
 use crate::sys::procs::Table;
@@ -40,7 +39,7 @@ impl MemoryWorker {
         let procs = table.processes();
         let state = self.paths.state();
         let resources = self.shared.snapshot.lock().expect("snapshot lock").cfg().map(|c| (c.resources.min_free_mb, c.resources.start_free_mb)).unwrap_or((0, 0));
-        let agent_pid = agent_files::agent_pid(&state).filter(|pid| crate::sys::process::is_agent(*pid));
+        let agent_pid = crate::sys::process::running_agent(&state);
         let children = team_core::children::read(&state);
         let now = chrono::Utc::now().timestamp();
         let view = memory::analyze(&Input { procs: &procs, mem, floors: memory::floors(mem.total_mb, resources.0, resources.1), agent_pid, children: &children, now: now.max(0) as u64 });

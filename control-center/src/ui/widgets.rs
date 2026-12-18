@@ -2,7 +2,6 @@
 
 use super::theme::{self, ACCENT, MUTED, TEXT};
 use crate::core::health::Level;
-use crate::sys;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui};
 
 /// A titled card that fills the available width.
@@ -35,7 +34,7 @@ pub fn level_dot(ui: &mut Ui, level: Level, radius: f32) {
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(theme::tint(color, 38))
-        .stroke(Stroke::new(1.0, theme::tint(color, 110)))
+        .stroke(Stroke::new(1.0_f32, theme::tint(color, 110)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(6, 1))
         .show(ui, |ui| ui.add(egui::Label::new(RichText::new(text).size(11.0).color(color)).extend()));
@@ -65,7 +64,7 @@ pub fn secondary(ui: &mut Ui, text: &str) -> bool {
 /// Text that opens a URL (or folder) when clicked.
 pub fn link(ui: &mut Ui, text: &str, target: &str) {
     if ui.link(RichText::new(text).color(ACCENT)).on_hover_text(target).clicked() {
-        sys::open(target);
+        crate::collector::open(target);
     }
 }
 

@@ -136,7 +136,7 @@ impl App {
             _ => return,
         };
         egui::Area::new(egui::Id::new("toast")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -20.0)).show(ctx, |ui| {
-            egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, color)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0_f32, color)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.set_max_width(420.0);
                 ui.horizontal(|ui| {
                     crate::ui::widgets::dot(ui, color, 4.0);

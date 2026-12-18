@@ -9,7 +9,7 @@ use crate::collector::{Action, Handle};
 use crate::core::health::Level;
 use crate::core::snapshot::{relative, ChatView, Snapshot};
 use crate::core::team::{role_status, ROLES};
-use crate::sys::agent_service::Verb;
+use crate::core::service::Verb;
 use chrono::Local;
 use eframe::egui::{self, CornerRadius, Margin, RichText, Ui};
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,7 +260,7 @@ fn bubble(ui: &mut Ui, m: &Message, role: &str) {
             ui.set_max_width(max);
             ui.vertical(|ui| {
                 ui.label(RichText::new(format!("{who}{tag} · {time}")).size(11.0).color(who_color));
-                if let Some(url) = super::message_text::show(ui, &m.text) { crate::sys::open(&url); }
+                if let Some(url) = super::message_text::show(ui, &m.text) { crate::collector::open(&url); }
             });
         });
     });

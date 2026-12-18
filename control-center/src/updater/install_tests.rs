@@ -605,3 +605,18 @@ fn generated_linux_helper_waits_elevates_only_dpkg_and_handles_both_outcomes() {
     assert!(script.contains("update-drain.json") && script.contains("update-drained.json"));
     assert!(!script.contains("sudo") && !script.contains("kill -9"));
 }
+
+#[test]
+fn render_fills_each_placeholder_once_and_rejects_typos() {
+    assert_eq!(render("a {{x}} b {{y}} {{x}}", &[("x", "{{y}}".into()), ("y", "2".into())]), "a {{y}} b 2 {{y}}");
+    assert!(std::panic::catch_unwind(|| render("{{x}}", &[("x", "1".into()), ("z", "2".into())])).is_err(), "unused value");
+    assert!(std::panic::catch_unwind(|| render("{{x}} {{q}}", &[("x", "1".into())])).is_err(), "missing value");
+}
+
+#[test]
+fn both_helper_scripts_render_without_leftover_placeholders() {
+    for script in [windows_script(&config("C:/Users/a/{{odd}}", true)), linux_script(&config("/home/a/{{odd}}", true))] {
+        assert!(script.contains("'update-drain.json'") && script.contains("'agent.lock'"));
+        assert!(script.match_indices("{{").all(|(at, _)| script[at..].starts_with("{{odd}}")), "only the home path's own braces remain");
+    }
+}

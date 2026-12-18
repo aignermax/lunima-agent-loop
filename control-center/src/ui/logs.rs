@@ -5,7 +5,6 @@ use super::theme::MUTED;
 use super::widgets::{card, page_title};
 use crate::core::logs::{tail, LogFile, LogKind};
 use crate::core::snapshot::Snapshot;
-use crate::sys;
 use eframe::egui::{self, RichText, Ui};
 use std::path::PathBuf;
 
@@ -57,7 +56,7 @@ impl LogsPage {
                 }
             }
             if ui.small_button("📁 Ordner").clicked() {
-                sys::open_path(&s.paths.logs());
+                crate::collector::open_path(&s.paths.logs());
             }
         });
         ui.add_space(8.0);
@@ -98,7 +97,7 @@ impl LogsPage {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("letzte {TAIL_LINES} Zeilen")).color(MUTED).size(11.0));
                 if ui.small_button("Datei öffnen").clicked() {
-                    sys::open_path(&path);
+                    crate::collector::open_path(&path);
                 }
             });
             egui::ScrollArea::both().id_salt("log-view").max_height(530.0).stick_to_bottom(true).show(ui, |ui| {

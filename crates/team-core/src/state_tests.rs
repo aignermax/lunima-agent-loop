@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::{json, Value};
 use chrono::Duration;
 
 #[test]
@@ -95,4 +96,58 @@ fn discovery_state_and_ledger_round_trip() {
     append_ledger(t.path(), &r).unwrap();
     std::fs::OpenOptions::new().append(true).open(t.path().join("discovery/ledger.jsonl")).map(|mut f| std::io::Write::write_all(&mut f, b"garbage\n")).unwrap().unwrap();
     assert_eq!(read_ledger(t.path()).len(), 2, "unreadable lines are skipped");
+}
+
+/// Shared file names live in the contract only: written anywhere else they drift apart.
+#[test]
+fn shared_file_names_are_spelled_only_in_the_contract() {
+    let names = [CONTROL_FILE, HISTORY_FILE, AGENT_LOCK_FILE, AGENT_PID_FILE, UPDATE_DRAIN_FILE, UPDATE_DRAINED_FILE, DISCOVERED_REPOS_FILE, "\"status-"];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    let mut dirs = vec![root.join("crates"), root.join("control-center/src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "target" && !path.ends_with("team-core/src/state") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // test modules may spell out what they check
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            for (n, line) in code.lines().enumerate() {
+                let line = line.split("//").next().unwrap_or("");
+                for file in names {
+                    let quoted = if file.starts_with('"') { file.to_string() } else { format!("\"{file}\"") };
+                    if line.contains(&quoted) {
+                        found.push(format!("{}:{}: {file}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "use team_core::state instead of spelling these out:\n{}", found.join("\n"));
+}
+
+#[test]
+fn odd_values_from_older_writers_do_not_hide_a_run_or_a_role() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lines = [
+        r#"{"number":1,"title":"a","repository":"o/r","completed":true,"pr_url":null,"total_cost_usd":null,"total_tokens":1.5,"session_count":null,"timestamp":"2026-10-14 08:00:00"}"#,
+        r#"{"title":"no number"}"#,
+    ];
+    std::fs::write(tmp.path().join(HISTORY_FILE), lines.join("\n")).unwrap();
+    let runs = read_history(tmp.path(), 10);
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].number, runs[0].total_cost_usd, runs[0].total_tokens), (1, 0.0, 0));
+    std::fs::write(tmp.path().join(status_file("qa")), r#"{"state":"working","pid":null,"detail":null,"since":5,"updated":"2026-10-14T08:00:00+02:00"}"#).unwrap();
+    let roles = read_role_statuses(tmp.path());
+    assert_eq!(roles["qa"].state, "working");
+    assert!(roles["qa"].detail.is_empty() && roles["qa"].since.is_none() && roles["qa"].updated.is_some());
 }

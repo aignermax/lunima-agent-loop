@@ -320,8 +320,7 @@ mod tests {
     }
 
     fn request_drain(paths: &Paths) {
-        let request = serde_json::json!({"token": "daemon-test", "requested_at": Local::now().timestamp()});
-        std::fs::write(paths.state().join("update-drain.json"), request.to_string()).unwrap();
+        team_core::state::request_drain(&paths.state(), "daemon-test", team_core::state::unix_now()).unwrap();
     }
 
     #[test]
@@ -331,8 +330,7 @@ mod tests {
         paths.ensure().unwrap();
         request_drain(&paths);
         assert_eq!(run(paths.clone()), 0);
-        let ack: serde_json::Value = serde_json::from_slice(&std::fs::read(paths.state().join("update-drained.json")).unwrap()).unwrap();
-        assert_eq!(ack, serde_json::json!({"token": "daemon-test", "pid": std::process::id()}));
+        assert!(team_core::state::drain_acknowledged(&paths.state(), "daemon-test", std::process::id()));
     }
 
     #[test]
@@ -352,11 +350,11 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let supervisor = std::thread::spawn(move || done_tx.send(finish_drain(&drain, vec![worker])).unwrap());
         assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err());
-        std::fs::remove_file(paths.state().join("update-drain.json")).unwrap();
+        std::fs::remove_file(paths.state().join(team_core::state::UPDATE_DRAIN_FILE)).unwrap();
         release_tx.send(()).unwrap();
         assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), None);
         supervisor.join().unwrap();
-        assert!(!paths.state().join("update-drained.json").exists());
+        assert!(!paths.state().join(team_core::state::UPDATE_DRAINED_FILE).exists());
         assert!(update_drain::Drain::new(paths.state()).try_start().is_some());
     }
 
@@ -373,11 +371,11 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let supervisor = std::thread::spawn(move || done_tx.send(finish_drain(&drain, vec![worker])).unwrap());
         assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err());
-        assert!(!paths.state().join("update-drained.json").exists());
+        assert!(!paths.state().join(team_core::state::UPDATE_DRAINED_FILE).exists());
         release_tx.send(()).unwrap();
         assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), Some(0));
         supervisor.join().unwrap();
-        assert!(paths.state().join("update-drained.json").exists());
+        assert!(paths.state().join(team_core::state::UPDATE_DRAINED_FILE).exists());
     }
 
     #[test]
@@ -477,10 +475,10 @@ mod tests {
         assert!(blocked(&cfg, "qa", &paths, &limit).unwrap().contains("abgeschaltet"));
         assert!(blocked(&cfg, "product-discovery", &paths, &limit).unwrap().contains("abgeschaltet"), "discovery is off unless switched on");
         cfg.roles.product_discovery = true;
-        std::fs::write(paths.state().join("control.json"), r#"{"paused":{"product-discovery":{"until":null,"reason":"Notstopp"}}}"#).unwrap();
+        std::fs::write(paths.state().join(team_core::state::CONTROL_FILE), r#"{"paused":{"product-discovery":{"until":null,"reason":"Notstopp"}}}"#).unwrap();
         assert_eq!(blocked(&cfg, "product-discovery", &paths, &limit).as_deref(), Some("Notstopp"), "discovery pauses independently of delivery");
         assert!(blocked(&cfg, "coder", &paths, &limit).is_none());
-        std::fs::remove_file(paths.state().join("control.json")).unwrap();
+        std::fs::remove_file(paths.state().join(team_core::state::CONTROL_FILE)).unwrap();
         limit.lock().unwrap().clear();
         limit.lock().unwrap().insert(Backend::Claude, Local::now() + chrono::Duration::minutes(5));
         assert!(blocked(&cfg, "coder", &paths, &limit).unwrap().contains("Nutzungslimit"));
@@ -495,7 +493,7 @@ mod tests {
         limit.lock().unwrap().insert(Backend::Claude, Local::now() - chrono::Duration::minutes(1));
         assert!(blocked(&cfg, "coder", &paths, &limit).is_none());
         assert!(limit.lock().unwrap().is_empty(), "elapsed limit is cleared");
-        std::fs::write(paths.state().join("control.json"), r#"{"paused":{"coder":{"until":null,"reason":"Urlaub"}}}"#).unwrap();
+        std::fs::write(paths.state().join(team_core::state::CONTROL_FILE), r#"{"paused":{"coder":{"until":null,"reason":"Urlaub"}}}"#).unwrap();
         assert_eq!(blocked(&cfg, "coder", &paths, &limit).as_deref(), Some("Urlaub"));
     }
 }
