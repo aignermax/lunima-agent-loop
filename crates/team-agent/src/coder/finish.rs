@@ -113,10 +113,12 @@ fn find_or_create_pr(ctx: &Ctx, setup: &RepoSetup, issue: &Issue, state: &Sessio
     Ok(pr)
 }
 
-/// The branch lives on origin; the local checkout (with its build output) can go.
+/// The branch lives on origin; the local checkout (with its build output) can go. A file
+/// still open (the CodeGraph daemon idles a few minutes after a session) stops it: the
+/// coder's hourly orphan sweep removes the rest later.
 pub fn remove_worktree(setup: &RepoSetup, wt: &Path) {
     if let Err(e) = setup.clone.remove_worktree(wt) {
-        crate::log::warn(&format!("Worktree {} nicht entfernt: {e}", wt.display()));
+        crate::log::warn(&format!("Worktree {} noch nicht ganz entfernt (wird später erneut versucht): {e}", wt.display()));
     }
 }
 

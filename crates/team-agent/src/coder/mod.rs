@@ -32,6 +32,13 @@ pub type Search = Box<dyn Fn(&str) -> Result<Vec<String>, String> + Send>;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
 const IDLE_WORKTREE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A worktree with uncommitted changes waits this long; then the changes go to a stash in
+/// the clone and the worktree goes too.
+const ABANDONED_WORKTREE: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Folders git forgot (a removal stopped on a locked file) are retried this often.
+const ORPHAN_SWEEP_EVERY: Duration = Duration::from_secs(3600);
+/// ...once nothing touched them for this long (the CodeGraph daemon idles five minutes).
+const ORPHAN_GRACE: Duration = Duration::from_secs(15 * 60);
 
 pub struct Coder {
     locks: Locks,
@@ -40,6 +47,7 @@ pub struct Coder {
     search: Search,
     /// repo → last sweep of its idle worktrees
     last_sweep: std::collections::HashMap<String, Instant>,
+    last_orphan_sweep: Option<Instant>,
 }
 
 impl Default for Coder {
@@ -50,25 +58,54 @@ impl Default for Coder {
 
 impl Coder {
     pub fn new(search: Search) -> Self {
-        Self { locks: Locks::default(), rr: RoundRobin::default(), last_discovery: None, search, last_sweep: Default::default() }
+        Self { locks: Locks::default(), rr: RoundRobin::default(), last_discovery: None, search, last_sweep: Default::default(), last_orphan_sweep: None }
     }
 
-    /// Once a day per repo: worktrees idle for a week go (see `RepoClone::idle_worktrees`);
+    /// Once a day per repo: worktrees idle for a week go (see `RepoClone::idle_worktrees`),
+    /// ones with uncommitted changes after a month (the changes are stashed in the clone);
     /// open sessions keep theirs. Each holds a full checkout plus build output and index.
     fn sweep_worktrees(&mut self, ctx: &Ctx, setup: &RepoSetup) {
+        let root = ctx.paths.root.join("work").join("wt");
+        self.sweep_orphans(&root);
         if self.last_sweep.get(&setup.repo).is_some_and(|t| t.elapsed() < SWEEP_EVERY) {
             return;
         }
         self.last_sweep.insert(setup.repo.clone(), Instant::now());
         let open: Vec<String> = Store::new(&ctx.paths.sessions()).open_in(&setup.repo).into_iter().map(|s| s.branch_name).collect();
-        let root = ctx.paths.root.join("work").join("wt");
-        let idle_since = std::time::SystemTime::now() - IDLE_WORKTREE;
-        for (wt, branch) in setup.clone.idle_worktrees(&root, idle_since) {
-            if open.contains(&branch) {
+        let now = std::time::SystemTime::now();
+        for wt in setup.clone.idle_worktrees(&root, now - IDLE_WORKTREE) {
+            if wt.branch.as_ref().is_some_and(|b| open.contains(b)) {
                 continue;
             }
-            crate::log::info(&format!("Worktree {} ({branch}) seit {} Tagen unbenutzt — entfernt, der Branch bleibt", wt.display(), IDLE_WORKTREE.as_secs() / 86400));
-            finish::remove_worktree(setup, &wt);
+            let what = wt.branch.as_deref().unwrap_or("ohne Branch");
+            if wt.dirty {
+                if now.duration_since(wt.used).unwrap_or_default() < ABANDONED_WORKTREE {
+                    continue;
+                }
+                match setup.clone.stash_changes(&wt.path) {
+                    Ok(stash) => crate::log::info(&format!("Worktree {} ({what}): liegengebliebene Änderungen als Stash „{stash}“ im Klon gesichert", wt.path.display())),
+                    Err(e) => {
+                        crate::log::warn(&format!("Worktree {} ({what}) bleibt: Änderungen nicht gesichert: {e}", wt.path.display()));
+                        continue;
+                    }
+                }
+            }
+            crate::log::info(&format!("Worktree {} ({what}) seit {} Tagen unbenutzt — entfernt, der Branch bleibt", wt.path.display(), now.duration_since(wt.used).unwrap_or_default().as_secs() / 86400));
+            finish::remove_worktree(setup, &wt.path);
+        }
+    }
+
+    /// Hourly: folders below `wt/` that git no longer knows (see `orphan_worktree_dirs`).
+    fn sweep_orphans(&mut self, root: &std::path::Path) {
+        if self.last_orphan_sweep.is_some_and(|t| t.elapsed() < ORPHAN_SWEEP_EVERY) {
+            return;
+        }
+        self.last_orphan_sweep = Some(Instant::now());
+        for dir in team_core::git::orphan_worktree_dirs(root, std::time::SystemTime::now() - ORPHAN_GRACE) {
+            match team_core::git::remove_dir_forcefully(&dir) {
+                Ok(()) => crate::log::info(&format!("Verwaister Worktree-Ordner {} entfernt", dir.display())),
+                Err(e) => crate::log::warn(&format!("Verwaister Worktree-Ordner bleibt vorerst: {e}")),
+            }
         }
     }
 

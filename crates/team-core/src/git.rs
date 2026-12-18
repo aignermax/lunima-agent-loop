@@ -121,6 +121,10 @@ impl RepoClone {
     /// Linked worktree for `branch` at `path`; created from `base` if the branch is new.
     /// An existing worktree is reused **as is** (uncommitted work of a previous session stays).
     pub fn worktree(&self, path: &Path, branch: &str, base: &str) -> Result<PathBuf, String> {
+        if path.exists() && is_orphan(path) {
+            // what a removal that stopped on a locked file left behind (often without `.git`)
+            remove_dir_forcefully(path)?;
+        }
         if path.join(".git").exists() {
             self.refresh_worktree(path, branch)?;
             return Ok(path.to_path_buf());
@@ -162,31 +166,44 @@ impl RepoClone {
     }
 
     /// Worktrees of this clone below `root` that nobody touched since `idle_since` (their
-    /// index: every git command in them updates it) and that hold no uncommitted change to a
-    /// tracked file, as (path, branch). The agent commits everything it keeps after each
-    /// session, so what is left in an idle worktree is debris of a crash or a closed PR; the
-    /// local branch survives the worktree, and `worktree` builds it again from there. A new
-    /// file that was never committed keeps the worktree too (ignored build output does not).
-    pub fn idle_worktrees(&self, root: &Path, idle_since: std::time::SystemTime) -> Vec<(PathBuf, String)> {
+    /// index: every git command in them updates it), also detached ones a session made
+    /// itself. `dirty` marks uncommitted changes to tracked files or new files (ignored build
+    /// output does not count). The agent commits everything it keeps after each session, so
+    /// what is left in an idle worktree is debris of a crash or a closed PR; the local branch
+    /// survives the worktree, and `worktree` builds it again from there.
+    pub fn idle_worktrees(&self, root: &Path, idle_since: std::time::SystemTime) -> Vec<IdleWorktree> {
         let Ok(list) = self.git(&["worktree", "list", "--porcelain"]) else { return Vec::new() };
         let Ok(root) = std::fs::canonicalize(root) else { return Vec::new() };
         let mut out = Vec::new();
         for block in list.split("\n\n") {
             let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(str::to_string);
-            let (Some(path), Some(branch)) = (field("worktree "), field("branch refs/heads/")) else { continue };
+            let Some(path) = field("worktree ") else { continue };
             let path = PathBuf::from(path);
-            if !std::fs::canonicalize(&path).is_ok_and(|p| p.starts_with(&root)) {
+            if !std::fs::canonicalize(&path).is_ok_and(|p| p.starts_with(&root) && p != root) {
                 continue;
             }
-            if last_used(&path).is_some_and(|t| t > idle_since) {
+            let Some(used) = last_used(&path) else { continue };
+            if used > idle_since {
                 continue;
             }
-            let clean = run_git(Some(&path), &["status", "--porcelain"], false).is_ok_and(|s| s.trim().is_empty());
-            if clean {
-                out.push((path, branch));
-            }
+            let dirty = !run_git(Some(&path), &["status", "--porcelain"], false).is_ok_and(|s| s.trim().is_empty());
+            out.push(IdleWorktree { path, branch: field("branch refs/heads/"), used, dirty });
         }
         out
+    }
+
+    /// Keeps the uncommitted changes of a worktree before it goes: a stash in the clone
+    /// (`git stash list` there; it survives the worktree). Returns the stash message.
+    pub fn stash_changes(&self, wt: &Path) -> Result<String, String> {
+        let name = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let message = format!("agent: left in worktree {name}");
+        // an earlier attempt saved them already and only failed to clean up (a locked file)
+        if self.git(&["stash", "list"]).is_ok_and(|list| list.lines().any(|l| l.ends_with(&message))) {
+            return Ok(message);
+        }
+        // the stash commit needs an author even where no git identity is configured
+        run_git(Some(wt), &["-c", "user.name=lunima-team", "-c", "user.email=lunima-team@localhost", "stash", "push", "--include-untracked", "-m", &message], false)?;
+        Ok(message)
     }
 
     /// Removes a worktree (Windows: clears read-only files git leaves under .git/objects).
@@ -195,28 +212,91 @@ impl RepoClone {
             return Ok(());
         }
         if self.git(&["worktree", "remove", "--force", &path.display().to_string()]).is_err() {
-            clear_readonly(path);
-            std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            // a file may still be open (e.g. the CodeGraph daemon idles for minutes after a
+            // session): what is left is found again by `orphan_worktree_dirs`
+            let removed = remove_dir_forcefully(path);
             let _ = self.git(&["worktree", "prune"]);
+            removed?;
         }
         Ok(())
     }
 }
 
+/// An idle worktree (see `RepoClone::idle_worktrees`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdleWorktree {
+    pub path: PathBuf,
+    /// `None` for a detached checkout
+    pub branch: Option<String>,
+    pub used: std::time::SystemTime,
+    pub dirty: bool,
+}
+
+/// Folders right below `root` that are no worktree any more and were not touched since
+/// `untouched_since`: their `.git` file points to an administrative folder that is gone (a
+/// removal that stopped half way on a locked file), or there is no `.git` at all. No git
+/// repository knows them, so nothing else would ever remove them.
+pub fn orphan_worktree_dirs(root: &Path, untouched_since: std::time::SystemTime) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .filter(|p| is_orphan(p))
+        .filter(|p| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t <= untouched_since))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The administrative folder a worktree's `.git` file points to; a relative path (git's
+/// `worktree.useRelativePaths`) is relative to the worktree.
+fn admin_dir(wt: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(wt.join(".git")).ok()?;
+    let admin = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    Some(if admin.is_relative() { wt.join(admin) } else { admin })
+}
+
+/// Debris of a worktree: its `.git` file points to an administrative folder that is gone,
+/// or there is no `.git` at all. A full repository (a `.git` folder) is somebody's clone and
+/// never counts; an unreadable `.git` file neither. If a clone is deleted or moved, its
+/// worktrees count as debris too: without the clone they are no longer usable.
+fn is_orphan(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    if git.is_dir() {
+        return false;
+    }
+    if !git.exists() {
+        return true;
+    }
+    admin_dir(dir).is_some_and(|admin| !admin.is_dir())
+}
+
+/// `remove_dir_all` that also deletes the read-only files git leaves under `.git/objects`.
+pub fn remove_dir_forcefully(path: &Path) -> Result<(), String> {
+    clear_readonly(path);
+    std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// When a worktree was last used: its index in the clone's `.git/worktrees/<name>/`, else the
 /// folder itself.
 fn last_used(wt: &Path) -> Option<std::time::SystemTime> {
-    let admin = std::fs::read_to_string(wt.join(".git")).ok().and_then(|t| t.strip_prefix("gitdir:").map(|p| PathBuf::from(p.trim())));
-    admin.and_then(|a| std::fs::metadata(a.join("index")).ok()).or_else(|| std::fs::metadata(wt).ok()).and_then(|m| m.modified().ok())
+    admin_dir(wt).and_then(|a| std::fs::metadata(a.join("index")).ok()).or_else(|| std::fs::metadata(wt).ok()).and_then(|m| m.modified().ok())
 }
 
+/// Clears the read-only flag below `dir`, without following symbolic links or junctions
+/// (they may point out of the folder, or back up into it).
 fn clear_readonly(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
         let p = e.path();
-        if p.is_dir() {
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             clear_readonly(&p);
-        } else if let Ok(meta) = std::fs::metadata(&p) {
+        } else if let Ok(meta) = std::fs::symlink_metadata(&p) {
             let mut perm = meta.permissions();
             #[allow(clippy::permissions_set_readonly_false)]
             perm.set_readonly(false);

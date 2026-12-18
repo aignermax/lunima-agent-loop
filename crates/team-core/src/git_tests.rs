@@ -101,7 +101,7 @@ fn worktree_commit_push_and_reuse() {
 }
 
 #[test]
-fn idle_clean_worktrees_are_found_busy_or_changed_ones_are_not() {
+fn idle_worktrees_are_found_with_what_they_still_hold() {
     let (tmp, c) = setup();
     let root = tmp.path().join("wt");
     let idle = c.worktree(&root.join("idle"), "agent/issue-1", "dev").unwrap();
@@ -109,17 +109,63 @@ fn idle_clean_worktrees_are_found_busy_or_changed_ones_are_not() {
     std::fs::write(untracked.join("new.rs"), "never committed").unwrap();
     let changed = c.worktree(&root.join("changed"), "agent/issue-2", "dev").unwrap();
     std::fs::write(changed.join("a.txt"), "edited, not committed").unwrap();
+    sh(&c.dir, &["worktree", "add", "--detach", &root.join("detached").display().to_string(), "origin/dev"]);
     let outside = c.worktree(&tmp.path().join("elsewhere"), "agent/issue-3", "dev").unwrap();
     let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     let found = c.idle_worktrees(&root, future);
-    let names: Vec<_> = found.iter().map(|(p, b)| (p.file_name().unwrap().to_string_lossy().to_string(), b.clone())).collect();
-    assert_eq!(names, vec![("idle".to_string(), "agent/issue-1".to_string())], "only below root; a change or a new file keeps a worktree");
+    let names: Vec<_> = found.iter().map(|w| (w.path.file_name().unwrap().to_string_lossy().to_string(), w.branch.clone(), w.dirty)).collect();
+    let expect = |n: &str, b: Option<&str>, d: bool| (n.to_string(), b.map(str::to_string), d);
+    let mut names = names;
+    names.sort();
+    assert_eq!(names, vec![expect("changed", Some("agent/issue-2"), true), expect("detached", None, false), expect("idle", Some("agent/issue-1"), false), expect("untracked", Some("agent/issue-4"), true)], "only below root, the clone itself never");
     assert!(c.idle_worktrees(&root, std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).is_empty(), "used within the hour: kept");
-    c.remove_worktree(&found[0].0).unwrap();
+    c.remove_worktree(&idle).unwrap();
     assert!(!idle.exists());
     let back = c.worktree(&root.join("idle"), "agent/issue-1", "dev").unwrap();
     assert!(back.join("a.txt").exists(), "the branch survives and comes back");
     assert!(outside.exists());
+}
+
+#[test]
+fn changes_left_in_a_worktree_are_stashed_in_the_clone_before_it_goes() {
+    let (tmp, c) = setup();
+    let wt = c.worktree(&tmp.path().join("wt").join("left"), "agent/issue-9", "dev").unwrap();
+    std::fs::write(wt.join("a.txt"), "edited, not committed").unwrap();
+    std::fs::write(wt.join("new.rs"), "never committed").unwrap();
+    let message = c.stash_changes(&wt).unwrap();
+    assert_eq!(c.stash_changes(&wt).unwrap(), message, "a retry adds no second stash");
+    assert_eq!(sh(&c.dir, &["stash", "list"]).lines().count(), 1);
+    c.remove_worktree(&wt).unwrap();
+    assert!(sh(&c.dir, &["stash", "list"]).contains(&message));
+    assert!(sh(&c.dir, &["stash", "show", "--include-untracked", "--name-only", "stash@{0}"]).contains("new.rs"));
+}
+
+#[test]
+fn half_removed_worktrees_and_stray_folders_are_orphans_clones_are_not() {
+    let (tmp, c) = setup();
+    let root = tmp.path().join("wt");
+    let live = c.worktree(&root.join("live"), "agent/issue-1", "dev").unwrap();
+    let half = c.worktree(&root.join("half"), "agent/issue-2", "dev").unwrap();
+    // what a removal that stopped on a locked file leaves: git forgot it, files remain
+    sh(&c.dir, &["worktree", "remove", "--force", &half.display().to_string()]);
+    std::fs::create_dir_all(half.join(".codegraph")).unwrap();
+    std::fs::write(half.join(".git"), format!("gitdir: {}", c.dir.join(".git/worktrees/half").display())).unwrap();
+    std::fs::create_dir_all(root.join("stray").join("build")).unwrap();
+    std::fs::create_dir_all(root.join("a-clone").join(".git")).unwrap();
+    // git's relative form (worktree.useRelativePaths) of a live worktree
+    let relative = c.worktree(&root.join("relative"), "agent/issue-5", "dev").unwrap();
+    std::fs::write(relative.join(".git"), "gitdir: ../../clone/.git/worktrees/relative").unwrap();
+    assert!(relative.join("../../clone/.git/worktrees/relative").is_dir(), "test setup: the relative path is right");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let names: Vec<_> = orphan_worktree_dirs(&root, later).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+    assert_eq!(names, vec!["half", "stray"]);
+    assert!(orphan_worktree_dirs(&root, std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).is_empty(), "touched within the hour: kept");
+    // the usual leftover: the locked index folder only, `.git` already gone
+    std::fs::remove_file(half.join(".git")).unwrap();
+    let again = c.worktree(&half, "agent/issue-2", "dev").unwrap();
+    assert!(again.join("a.txt").exists() && !again.join(".codegraph").exists(), "the same issue gets a fresh worktree in place of the debris");
+    remove_dir_forcefully(&root.join("stray")).unwrap();
+    assert!(!root.join("stray").exists() && live.exists());
 }
 
 #[test]
