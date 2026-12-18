@@ -4,7 +4,7 @@ use super::theme::{self, MUTED};
 use super::widgets::{card, muted, page_title, pill};
 use crate::core::snapshot::{relative, Snapshot};
 use team_core::state::parse_time;
-use crate::sys::github::{GithubData, Label};
+use crate::core::github::{GithubData, Label};
 use chrono::{Duration, Local};
 use eframe::egui::{self, RichText, Ui};
 
@@ -59,7 +59,7 @@ fn row(ui: &mut Ui, number: u64, title: &str, url: &str, age: &str, pills: impl 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let link = ui.add(egui::Label::new(RichText::new(title).color(theme::ACCENT)).truncate().sense(egui::Sense::click()));
                 if link.on_hover_text(title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    crate::sys::open(url);
+                    crate::collector::open(url);
                 }
             });
         });

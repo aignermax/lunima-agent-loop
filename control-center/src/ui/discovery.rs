@@ -6,7 +6,6 @@ use crate::collector::{Action, Handle};
 use crate::core::discovery::{self as dc, DiscoveryView, HISTORY_WEEKS};
 use crate::core::snapshot::{relative, Snapshot};
 use crate::core::team::role_status;
-use crate::sys;
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 use team_core::state::{parse_time, DiscoveryItem};
@@ -162,11 +161,11 @@ fn files(ui: &mut Ui, d: &DiscoveryView) {
     card(ui, Some("Vorschauen & Entwürfe (lokal)"), |ui| {
         ui.horizontal_wrapped(|ui| {
             if d.previews_dir.is_dir() && secondary(ui, "Vorschau-Ordner öffnen") {
-                sys::open_path(&d.previews_dir);
+                crate::collector::open_path(&d.previews_dir);
             }
             for (slug, index) in &d.previews {
                 if secondary(ui, &format!("🌐 {slug}")) {
-                    sys::open_path(index);
+                    crate::collector::open_path(index);
                 }
             }
         });
@@ -177,7 +176,7 @@ fn files(ui: &mut Ui, d: &DiscoveryView) {
             Some(path) => {
                 ui.horizontal(|ui| {
                     if secondary(ui, "Ansprache-Entwürfe öffnen") {
-                        sys::open_path(path);
+                        crate::collector::open_path(path);
                     }
                     muted(ui, "privat — nicht im Repository");
                 });

@@ -8,7 +8,6 @@ use super::widgets::{card, muted, page_title, primary, toggle};
 use crate::collector::{Action, Handle};
 use crate::core::settings_model::{self, Kind, FIELDS};
 use crate::core::snapshot::Snapshot;
-use crate::sys;
 use eframe::egui::{self, RichText, Ui};
 use std::collections::BTreeMap;
 use team_core::config::TeamConfig;
@@ -210,10 +209,10 @@ fn system(ui: &mut Ui, s: &Snapshot, handle: &Handle) -> bool {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button("📁 Datenordner").clicked() {
-                sys::open_path(&s.paths.root);
+                crate::collector::open_path(&s.paths.root);
             }
             if ui.button("📁 Protokolle").clicked() {
-                sys::open_path(&s.paths.logs());
+                crate::collector::open_path(&s.paths.logs());
             }
             if ui.button("🧭 Einrichtungsassistent").clicked() {
                 open_setup = true;

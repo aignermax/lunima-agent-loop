@@ -20,7 +20,7 @@ pub fn day_bars(ui: &mut Ui, days: &[NaiveDate], values: &[Vec<f32>], series: &[
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, PLOT_H), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0, theme::BORDER));
+    painter.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0_f32, theme::BORDER));
     let top = max.unwrap_or_else(|| values.iter().map(|v| v.iter().sum::<f32>()).fold(0.0, f32::max)).max(1e-6);
     let n = days.len().max(1) as f32;
     let slot = rect.width() / n;

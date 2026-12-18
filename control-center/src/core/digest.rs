@@ -4,7 +4,7 @@
 use super::activity::ActionKind;
 use super::agent_files::HistoryEntry;
 use super::logs::PassEntry;
-use crate::sys::github::GithubData;
+use super::github::GithubData;
 use chrono::{DateTime, Local};
 use std::collections::{HashMap, HashSet};
 use team_core::config::Labels;

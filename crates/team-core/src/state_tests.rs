@@ -97,3 +97,40 @@ fn discovery_state_and_ledger_round_trip() {
     std::fs::OpenOptions::new().append(true).open(t.path().join("discovery/ledger.jsonl")).map(|mut f| std::io::Write::write_all(&mut f, b"garbage\n")).unwrap().unwrap();
     assert_eq!(read_ledger(t.path()).len(), 2, "unreadable lines are skipped");
 }
+
+/// Shared file names live in the contract only: written anywhere else they drift apart.
+#[test]
+fn shared_file_names_are_spelled_only_in_the_contract() {
+    let names = [CONTROL_FILE, HISTORY_FILE, AGENT_LOCK_FILE, AGENT_PID_FILE, UPDATE_DRAIN_FILE, UPDATE_DRAINED_FILE, DISCOVERED_REPOS_FILE, "\"status-"];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    let mut dirs = vec![root.join("crates"), root.join("control-center/src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "target" && !path.ends_with("team-core/src/state") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // test modules may spell out what they check
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            for (n, line) in code.lines().enumerate() {
+                let line = line.split("//").next().unwrap_or("");
+                for file in names {
+                    let quoted = if file.starts_with('"') { file.to_string() } else { format!("\"{file}\"") };
+                    if line.contains(&quoted) {
+                        found.push(format!("{}:{}: {file}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "use team_core::state instead of spelling these out:\n{}", found.join("\n"));
+}

@@ -29,6 +29,17 @@ lunima-agent-loop/
   control-center/            binary `lunima-po` (UI, tray) — reads the same files
 ```
 
+Agent and Control Center talk only through files in the data folder. Every file one of them
+writes and the other reads is defined once, in `team_core::state` (name, format, read and
+write functions; the module doc has the table). Both programs use it, so a format change
+cannot reach only one side; a guard test fails on any shared file name written elsewhere.
+
+The Control Center itself has three layers (`control-center/src/layers.rs`, guarded by
+tests): `core/` knows and decides (data folder, parsing, health; no processes, no UI),
+`sys/` talks to the operating system, `ui/` draws a snapshot and sends actions to the
+collector. The updater's wait for the team is a pure state machine
+(`updater/wait.rs`); its installer helpers are plain scripts in `updater/scripts/`.
+
 ## Data folder
 
 `%LOCALAPPDATA%\lunima-team` (Windows) · `~/.local/share/lunima-team` (Linux):
@@ -41,7 +52,9 @@ state/issue-history.jsonl  run history (issue, PR, cost, duration, machine)
 state/sessions/<o_r>/      resumable coder sessions (per repo — no cross-repo collisions)
 state/discovered-repos.json, work-hints.json   org discovery (coder writes, all read)
 state/qa-claims.json       PRs this machine marked qa-running (cleared on restart)
-state/agent.lock           single instance per machine (OS file lock)
+state/agent.lock           single instance per machine (OS file lock); agent.pid next to it
+state/update-drain.json, update-drained.json   update handshake (updater asks, agent acknowledges)
+state/children.json, limits.json   the agent's child processes and usage limits (Control Center shows them)
 prompts/<name>.md          prompt overrides (built-ins are compiled in)
 logs/agent.log             agent log (size-rotated); logs/<role>/*.jsonl per Claude session
 work/<role>/<o_r>/         one clone per role and repo

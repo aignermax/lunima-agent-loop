@@ -5,7 +5,6 @@ use super::widgets::{card, link, muted, page_title, pill};
 use crate::core::activity::{ActionKind, Pass};
 use crate::core::logs::{newest_of, Outcome, PassEntry, PO_ROLE};
 use crate::core::snapshot::{relative, Snapshot};
-use crate::sys;
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
@@ -84,7 +83,7 @@ fn pass_card(ui: &mut Ui, entry: &PassEntry, repo: &str, open: bool, running: bo
             pill(ui, label, color);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Log öffnen").clicked() {
-                    sys::open_path(&entry.file.path);
+                    crate::collector::open_path(&entry.file.path);
                 }
             });
         });
@@ -128,7 +127,7 @@ fn details(ui: &mut Ui, pass: &Pass, repo: &str) {
             ui.set_width(ui.available_width());
             // the PO writes Markdown with links and bare #numbers: both clickable
             if let Some(url) = super::message_text::show_in_repo(ui, summary, Some(repo)) {
-                sys::open(&url);
+                crate::collector::open(&url);
             }
         });
     }

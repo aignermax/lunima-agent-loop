@@ -7,6 +7,7 @@
 //! simply spawned in the background.
 
 use super::{hidden, run};
+pub use crate::core::service::{ServiceInfo, Verb};
 use std::path::{Path, PathBuf};
 
 pub const TASK_NAME: &str = "LunimaTeamAgent";
@@ -33,21 +34,6 @@ fn run_args() -> String {
 pub fn once_command(exe: &Path, role: &str) -> String {
     let home = HOME.get().map(|h| format!(" --home \"{}\"", h.display())).unwrap_or_default();
     format!("\"{}\" once {role}{home}", exe.display())
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ServiceInfo {
-    /// starts with the user's session (task exists / unit enabled)
-    pub autostart: bool,
-    /// task state (Ready/Running/Disabled) or unit state (active/inactive/failed)
-    pub state: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Verb {
-    Start,
-    Stop,
-    Restart,
 }
 
 /// The daemon next to this app (installed side by side), else on PATH.

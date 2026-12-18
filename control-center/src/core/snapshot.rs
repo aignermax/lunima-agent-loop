@@ -5,8 +5,8 @@
 use super::agent_files::{HistoryEntry, Heartbeat, LogFindings};
 use super::logs::{LogFile, PassEntry};
 use super::setup::SetupCheck;
-use crate::sys::agent_service::ServiceInfo;
-use crate::sys::github::GithubData;
+use super::github::GithubData;
+use super::service::ServiceInfo;
 use chrono::{DateTime, Local};
 use std::collections::BTreeMap;
 use std::path::PathBuf;

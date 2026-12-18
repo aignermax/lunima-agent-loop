@@ -6,7 +6,6 @@ use super::widgets::{card, dot, muted, page_title, primary, secondary, toggle};
 use crate::collector::{Action, Handle};
 use crate::core::setup::{ready, SetupAction};
 use crate::core::snapshot::Snapshot;
-use crate::sys;
 use eframe::egui::{self, RichText, Ui};
 
 pub fn show(ui: &mut Ui, s: &Snapshot, handle: &Handle) {
@@ -53,7 +52,7 @@ pub fn show(ui: &mut Ui, s: &Snapshot, handle: &Handle) {
 fn run(action: &SetupAction, handle: &Handle) {
     match action {
         SetupAction::Terminal(cmd) => handle.send(Action::Terminal(cmd)),
-        SetupAction::Open(url) => sys::open(url),
+        SetupAction::Open(url) => crate::collector::open(url),
         SetupAction::CreateConfig => handle.send(Action::CreateConfig),
     }
 }
@@ -85,7 +84,7 @@ fn finish(ui: &mut Ui, s: &Snapshot, handle: &Handle, ready: bool) {
         } else if s.agent_exe.is_none() {
             ui.label(RichText::new("lunima-team-agent wurde nicht gefunden — bitte neu installieren.").color(theme::ERROR));
         } else if primary(ui, "▶  Team-Agent jetzt starten") {
-            handle.send(Action::Agent(crate::sys::agent_service::Verb::Start));
+            handle.send(Action::Agent(crate::core::service::Verb::Start));
         }
     });
 }
