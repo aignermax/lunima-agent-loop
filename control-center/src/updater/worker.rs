@@ -10,7 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub enum Command {
     Check,
     Install,
+    /// "Verschieben": withdraw the drain request, the team goes on working
     Cancel,
+    /// "Sofort aktualisieren": stop the agent now; it resumes its work after the update
+    Force,
 }
 pub struct Worker {
     pub state: Arc<Mutex<Status>>,
@@ -52,9 +55,9 @@ impl Worker {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     pub fn send(&self, c: Command) {
-        if matches!(c, Command::Cancel) {
+        if matches!(c, Command::Cancel | Command::Force) {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if matches!(*state, Status::Waiting(_)) {
+            if matches!(*state, Status::Waiting(..)) {
                 let _ = self.tx.send(c);
             }
             return;
@@ -95,8 +98,9 @@ fn run(
     if let Some(p) = &pending {
         put(&state, Status::Ready(p.version.clone()));
         if !cache::root(&home).join("install-failed").exists() && install::supported().is_ok() {
-            if let Err(e) = apply(&home, p, &state, &rx, &barrier) {
-                put(&state, Status::Error(e));
+            match apply(&home, p, &state, &rx, &barrier) {
+                Ok(()) => put(&state, Status::Ready(p.version.clone())),
+                Err(e) => put(&state, Status::Error(e)),
             }
         }
     }
@@ -132,14 +136,15 @@ fn run(
             }
             Command::Install => {
                 if let Some(p) = &pending {
-                    if let Err(e) = apply(&home, p, &state, &rx, &barrier) {
-                        put(&state, Status::Error(e));
+                    match apply(&home, p, &state, &rx, &barrier) {
+                        Ok(()) => put(&state, Status::Ready(p.version.clone())),
+                        Err(e) => put(&state, Status::Error(e)),
                     }
                 } else {
                     put(&state,Status::Error("Kein Update vorbereitet. Bitte zuerst erneut prüfen.".into()));
                 }
             }
-            Command::Cancel => {
+            Command::Cancel | Command::Force => {
                 if let Some(p) = &pending {
                     put(&state, Status::Ready(p.version.clone()));
                 }
@@ -170,6 +175,24 @@ fn check_and_download(home: &Path, state: &Mutex<Status>) -> Result<Option<Pendi
     Ok(Some(p))
 }
 
+/// What the agent is still finishing, for the waiting banner: "Coder: #345 seit 13:08".
+fn busy(state_dir: &Path) -> Vec<String> {
+    crate::core::agent_files::read_heartbeats(state_dir)
+        .iter()
+        .filter(|(_, h)| h.state == "working")
+        .map(|(role, h)| {
+            let what = match h.detail.get("issue").and_then(|v| v.as_u64()) {
+                Some(n) => format!("#{n}"),
+                None => "einer Aufgabe".into(),
+            };
+            let since = h.since.map(|t| format!(" seit {}", t.format("%H:%M"))).unwrap_or_default();
+            format!("{} arbeitet an {what}{since}", crate::core::team::role_label(role))
+        })
+        .collect()
+}
+
+/// Waits for the team to finish its running work, then hands over to the installer and
+/// exits. Returns `Ok(())` only when Max postponed the update (the team goes on working).
 fn apply(
     home: &Path,
     p: &Pending,
@@ -191,7 +214,7 @@ fn apply(
     )?;
     model::verify(&package, p.size, &p.sha256)?;
     let (done, wait) = mpsc::channel();
-    barrier.send(crate::collector::Action::Barrier(done,active));
+    barrier.send(crate::collector::Action::Barrier(done, active.clone()));
     wait.recv_timeout(Duration::from_secs(30))
         .map_err(|_| "Einstellungen werden noch gespeichert; bitte erneut versuchen")??;
     let dir = home.join("state");
@@ -210,27 +233,26 @@ fn apply(
         .map_err(|e| e.to_string())
     };
     write_request()?;
-    put(state, Status::Waiting(p.version.clone()));
+    put(state, Status::Waiting(p.version.clone(), busy(&dir)));
     let start = Instant::now();
     let mut refreshed = Instant::now();
-    let mut postponed = false;
+    let mut forced = false;
     let outcome = (|| {
         if let Some(pid) = agent {
             loop {
                 if !crate::sys::process::is_agent(pid) {
                     // Acknowledgement is published immediately before exit. Read after
                     // observing exit so the two checks cannot straddle that publication.
-                    let drained=acknowledged(&dir,&token,pid);
-                    if !drained {
-                        return Err(
-                            "Agent wurde ohne Update-Bestätigung beendet. Bitte erneut versuchen."
-                                .into(),
-                        );
+                    if forced || acknowledged(&dir, &token, pid) {
+                        break;
                     }
-                    break;
+                    return Err("Agent wurde ohne Update-Bestätigung beendet. Bitte erneut versuchen.".into());
                 }
                 if refreshed.elapsed() > Duration::from_secs(10) {
                     write_request()?;
+                    if !forced {
+                        put(state, Status::Waiting(p.version.clone(), busy(&dir)));
+                    }
                     refreshed = Instant::now();
                 }
                 if start.elapsed() > Duration::from_secs(24 * 3600) {
@@ -238,8 +260,23 @@ fn apply(
                 }
                 match rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(Command::Cancel) => {
-                        postponed = true;
                         put(state, Status::Postponing);
+                        // withdraw at once: the agent stops draining, nothing renews the request
+                        let _ = std::fs::remove_file(&request);
+                        // an agent that acknowledged a moment earlier exits now; the cleanup
+                        // below starts it again
+                        let grace = Instant::now();
+                        while crate::sys::process::is_agent(pid) && grace.elapsed() < Duration::from_secs(5) {
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        return Ok(());
+                    }
+                    Ok(Command::Force) if !forced => {
+                        forced = true;
+                        put(state, Status::Waiting(p.version.clone(), vec!["Laufende Arbeit wird unterbrochen; der Agent setzt sie nach dem Update fort".into()]));
+                        let exe = crate::sys::agent_service::find_exe().ok_or("lunima-team-agent nicht gefunden")?;
+                        let info = crate::sys::agent_service::query().ok();
+                        crate::sys::agent_service::control(crate::sys::agent_service::Verb::Stop, &exe, info.as_ref(), &dir)?;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         return Err("Update verschoben; Control Center wurde beendet.".into())
@@ -249,17 +286,18 @@ fn apply(
             }
         }
         model::verify(&package, p.size, &p.sha256)?;
+        // the UI stayed usable while the team finished: save what was changed meanwhile
+        let (done, wait) = mpsc::channel();
+        barrier.send(crate::collector::Action::Barrier(done, active.clone()));
+        wait.recv_timeout(Duration::from_secs(30)).map_err(|_| "Einstellungen werden noch gespeichert; bitte erneut versuchen")??;
         // Freeze cancellation under the same lock used by the button's sender. Every
         // accepted postpone request is consumed before a helper can be launched.
         {
             let mut view = state.lock().unwrap_or_else(|p| p.into_inner());
-            postponed |= rx.try_iter().any(|c| matches!(c, Command::Cancel));
-            if !postponed {
-                *view = Status::Handoff;
+            if rx.try_iter().any(|c| matches!(c, Command::Cancel)) {
+                return Ok(());
             }
-        }
-        if postponed {
-            return Err("Update verschoben; das Team wird wieder gestartet.".into());
+            *view = Status::Handoff;
         }
         install::launch(&package, home, &token, agent.is_some())?;
         put(state, Status::Installing);
@@ -267,7 +305,8 @@ fn apply(
         // The collector barrier above has already persisted pending settings.
         std::process::exit(0)
     })();
-    if outcome.is_err() {
+    // only a postponed or failed update gets here (a launched installer exits the UI)
+    {
         let _ = std::fs::remove_file(request);
         // A helper launch failure after successful drain must not leave the team stopped.
         if agent.is_some_and(|pid| !crate::sys::process::is_agent(pid)) {
@@ -302,5 +341,20 @@ mod tests {
         }
         std::fs::write(file,r#"{"token":"current","pid":42}"#).unwrap();
         assert!(acknowledged(dir.path(),"current",42));
+    }
+
+    #[test]
+    fn the_waiting_banner_names_what_each_working_role_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Local::now();
+        let since = now.format("%Y-%m-%dT13:08:00%:z").to_string();
+        let beat = |role: &str, state: &str, detail: serde_json::Value| {
+            let body = serde_json::json!({"role": role, "pid": 1, "state": state, "detail": detail, "since": since, "updated": now.to_rfc3339()});
+            std::fs::write(dir.path().join(format!("status-{role}.json")), body.to_string()).unwrap();
+        };
+        beat("coder", "working", serde_json::json!({"issue": 345}));
+        beat("qa", "idle", serde_json::json!({}));
+        beat("product-owner", "working", serde_json::json!({}));
+        assert_eq!(busy(dir.path()), vec!["Coder arbeitet an #345 seit 13:08".to_string(), "Product Owner arbeitet an einer Aufgabe seit 13:08".to_string()]);
     }
 }
