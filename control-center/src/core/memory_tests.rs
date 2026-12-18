@@ -125,3 +125,33 @@ fn sizes_read_naturally() {
     assert_eq!(format_bytes(1536 * MB), "1,5 GB");
     assert_eq!(format_mb(47_100), "46,0 GB");
 }
+
+#[test]
+fn a_node_based_claude_or_a_project_with_mcp_in_its_path_is_never_a_helper() {
+    let procs = [
+        // npm-installed Claude whose launcher exited: its own line says --mcp-config
+        p(100, Some(990), "node.exe", "node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js --mcp-config x.json -p", 400, OLD),
+        p(101, Some(100), "node.exe", "node C:/npm/codegraph/dist/bin/codegraph.js serve --mcp", 80, OLD + 1),
+        // someone's project server that happens to live in an mcp folder
+        p(110, Some(991), "node.exe", "node C:/dev/mcp-foo/server.js --mcp", 80, OLD),
+        // a user service under systemd --user / a parent that is alive is a real parent
+        p(120, Some(1), "node.exe", "node /srv/my-app/server.js", 80, OLD),
+    ];
+    assert_eq!(view(&procs, None, &[]).orphans, vec![]);
+}
+
+#[test]
+fn a_visible_browser_keeps_a_devtools_tree_alive() {
+    let tree = |chrome_cmd: &str| {
+        vec![
+            p(130, Some(992), "node.exe", "node C:/npm/chrome-devtools-mcp/build/src/index.js", 80, OLD),
+            p(131, Some(130), "chrome.exe", chrome_cmd, 300, OLD + 1),
+        ]
+    };
+    assert_eq!(view(&tree("chrome.exe --profile-directory=Default"), None, &[]).orphans, vec![], "a window Max may be using");
+    let headless = tree("chrome.exe --headless=new --remote-debugging-pipe");
+    let v = view(&headless, None, &[]);
+    assert_eq!((v.orphans.len(), v.orphans[0].bytes / MB), (1, 380));
+    assert_eq!(orphan_ids(&headless, NOW).len(), 2, "a fresh check finds the same processes");
+    assert!(orphan_ids(&headless, OLD + 2).is_empty(), "younger than ten minutes at that time");
+}

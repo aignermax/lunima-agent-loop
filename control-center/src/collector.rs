@@ -458,7 +458,11 @@ impl Worker {
                 Ok("Discovery startet beim nächsten Zyklus des Team-Agents".into())
             }
             Action::CleanupOrphans(ids) => {
-                let ended = crate::sys::procs::Table::new().kill(ids);
+                // only what was shown and still counts as left behind on a fresh table
+                let mut table = crate::sys::procs::Table::new();
+                let still = crate::core::memory::orphan_ids(&table.processes(), chrono::Utc::now().timestamp().max(0) as u64);
+                let targets: Vec<_> = ids.iter().filter(|id| still.contains(id)).copied().collect();
+                let ended = table.kill(&targets);
                 let _ = self.memory.send(());
                 match ended {
                     0 => Err("Keine der Hilfsprozesse mehr gefunden, sie sind schon beendet".into()),

@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::cell::RefCell;
 use std::sync::Mutex;
 
 pub const FILE: &str = "children.json";
@@ -40,15 +41,34 @@ pub fn configure(state_dir: &Path) {
 }
 
 fn save(r: &Registry) {
-    if let Some(file) = &r.file {
-        if let Ok(json) = serde_json::to_vec(&r.entries) {
-            let _ = crate::state::write_atomic(file, &json);
+    let (Some(file), Ok(json)) = (&r.file, serde_json::to_vec(&r.entries)) else { return };
+    // the Control Center may be reading the file: a failed rename is retried once
+    for attempt in 0..2 {
+        if crate::state::write_atomic(file, &json).is_ok() {
+            return;
+        }
+        if attempt == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }
 
-/// The role of the calling thread: its name, or `AGENT` for the main and unnamed threads.
+thread_local! {
+    static ROLE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// For helper threads a role starts (a shell command, a chat answer): their children count
+/// for that role, not for the unnamed thread.
+pub fn set_role(role: &str) {
+    ROLE.with(|r| *r.borrow_mut() = Some(role.to_string()));
+}
+
+/// The role of the calling thread: the one set with `set_role`, else the thread's name
+/// (role threads are named after their role), else `AGENT`.
 pub fn current_role() -> String {
+    if let Some(role) = ROLE.with(|r| r.borrow().clone()) {
+        return role;
+    }
     match std::thread::current().name() {
         Some(name) if name != "main" => name.to_string(),
         _ => AGENT.to_string(),
@@ -114,5 +134,24 @@ mod tests {
     fn unnamed_threads_count_as_the_agent() {
         let role = std::thread::spawn(current_role).join().unwrap();
         assert_eq!(role, AGENT);
+    }
+
+    #[test]
+    fn a_helper_thread_counts_for_the_role_that_started_it() {
+        let role = std::thread::Builder::new()
+            .name("qa".into())
+            .spawn(|| {
+                let role = current_role();
+                std::thread::spawn(move || {
+                    set_role(&role);
+                    current_role()
+                })
+                .join()
+                .unwrap()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(role, "qa");
     }
 }

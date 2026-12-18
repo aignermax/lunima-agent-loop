@@ -89,8 +89,10 @@ impl<'a> Watch<'a> {
     pub fn beside<T>(&self, session: impl FnOnce(StopCheck<'_>) -> T) -> T {
         let done = AtomicBool::new(false);
         let flagged: Mutex<Option<String>> = Mutex::new(None);
+        let role = team_core::children::current_role();
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                team_core::children::set_role(&role);
                 while !sleep_unless(&done, CHECK_INTERVAL) {
                     if let Some(reason) = self.check_now() {
                         *flagged.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason);

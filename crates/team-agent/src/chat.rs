@@ -284,6 +284,7 @@ fn spawn_worker_with_answer(paths: Paths, drain: Arc<Drain>, answer: impl Fn(&Pa
                         let _work = work;
                         let _guard = guard;
                         crate::log::set_role("chat");
+                        team_core::children::set_role("chat");
                         let paths = &_guard.paths;
                         let to = if msg.from == MAX { MAX.to_string() } else { msg.from.clone() };
                         let reply = match answer(paths, role, &msg) {

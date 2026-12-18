@@ -5,7 +5,7 @@
 use super::theme::{self, MUTED};
 use super::widgets::{card, pill};
 use crate::collector::{Action, Handle};
-use crate::core::memory::{format_bytes, format_mb, MemoryView, Usage};
+use crate::core::memory::{format_bytes, format_mb, MemoryView, ProcId, Usage};
 use crate::core::memory_history::{Sample, SPAN_SECS};
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui};
 
@@ -170,8 +170,9 @@ fn chart(ui: &mut Ui, v: &MemoryView, history: &[Sample]) {
 
 /// Left-behind helpers with a two-step cleanup: the first click asks, the second ends them.
 fn orphans(ui: &mut Ui, v: &MemoryView, handle: &Handle) {
+    // the processes shown when Max clicked "Beenden …": exactly these are ended on "Ja"
     let confirm_id = egui::Id::new("memory-orphans-confirm");
-    let mut confirming = ui.data(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
+    let mut confirming: Option<Vec<ProcId>> = ui.data(|d| d.get_temp(confirm_id));
     let mut names: Vec<String> = Vec::new();
     for o in &v.orphans {
         let n = v.orphans.iter().filter(|x| x.label == o.label).count();
@@ -187,19 +188,22 @@ fn orphans(ui: &mut Ui, v: &MemoryView, handle: &Handle) {
         ui.add(egui::Label::new(RichText::new(format!("{what} ohne Sitzung belegen {} ({})", format_bytes(v.orphan_bytes()), names.join(", "))).size(12.0)).truncate())
             .on_hover_text("Hilfsserver (MCP, codegraph) von KI-Sitzungen, die nicht mehr laufen. Sie tun nichts mehr und können weg. Prozesse einer laufenden Sitzung zählen hier nie dazu.");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if confirming {
+            if let Some(ids) = confirming.clone() {
                 if ui.button("Abbrechen").clicked() {
-                    confirming = false;
+                    confirming = None;
                 }
                 let yes = egui::Button::new(RichText::new("Ja, beenden").color(Color32::WHITE).strong()).fill(theme::ERROR).corner_radius(CornerRadius::same(8));
                 if ui.add(yes).clicked() {
-                    handle.send(Action::CleanupOrphans(v.orphans.iter().flat_map(|o| o.ids.iter().copied()).collect()));
-                    confirming = false;
+                    handle.send(Action::CleanupOrphans(ids));
+                    confirming = None;
                 }
             } else if ui.button("Beenden …").clicked() {
-                confirming = true;
+                confirming = Some(v.orphans.iter().flat_map(|o| o.ids.iter().copied()).collect());
             }
         });
     });
-    ui.data_mut(|d| d.insert_temp(confirm_id, confirming));
+    ui.data_mut(|d| match confirming {
+        Some(ids) => d.insert_temp(confirm_id, ids),
+        None => d.remove::<Vec<ProcId>>(confirm_id),
+    });
 }

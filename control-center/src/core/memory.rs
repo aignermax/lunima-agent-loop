@@ -214,22 +214,41 @@ fn others<'a>(procs: impl Iterator<Item = &'a Proc>) -> Vec<Usage> {
     list
 }
 
+/// The path components of a command line, lowercased: `node C:\npm\codegraph\dist\x.js`
+/// gives `node`, `c:`, `npm`, `codegraph`, `dist`, `x.js`.
+fn components(cmd: &str) -> impl Iterator<Item = String> + '_ {
+    // flags (`--mcp`, `--mcp-config`) are not paths
+    cmd.split([' ', '"', '\'']).filter(|token| !token.starts_with('-')).flat_map(|token| token.split(['/', '\\'])).filter(|c| !c.is_empty()).map(str::to_lowercase)
+}
+
 /// A helper server of an AI session (an MCP server, codegraph): only these are offered for
-/// cleanup, never an arbitrary process whose parent happens to be gone.
+/// cleanup. Matched by a path component of the script, never by "mcp" anywhere in the line
+/// (`--mcp-config` belongs to a live Claude session, `C:/dev/mcp-foo` to someone's project).
 fn is_helper(p: &Proc) -> bool {
-    let name = short_name(&p.name).to_lowercase();
+    short_name(&p.name).eq_ignore_ascii_case("node")
+        && components(&p.cmd).any(|c| {
+            let stem = c.trim_end_matches(".js").trim_end_matches(".mjs").trim_end_matches(".cjs");
+            stem.starts_with("codegraph") || stem.starts_with("chrome-devtools-mcp") || stem.ends_with("-mcp") || stem.starts_with("mcp-server") || stem.contains("-mcp-server")
+        })
+}
+
+/// A process of a running AI session (or of its CLI): a tree holding one is never cleaned up,
+/// whatever else it contains.
+fn is_session(p: &Proc) -> bool {
     let cmd = p.cmd.to_lowercase();
-    name == "node" && (cmd.contains("mcp") || cmd.contains("codegraph"))
+    ["@anthropic-ai", "stream-json", "--resume", "--print"].iter().any(|m| cmd.contains(m))
+        || components(&p.cmd).any(|c| matches!(c.as_str(), "claude" | "claude.exe" | "claude.cmd" | "codex" | "codex.exe" | "codex.cmd"))
 }
 
 /// The process that started it is gone: no such pid, the pid belongs to a younger process
-/// now, or (Linux) it was handed to init.
+/// now, or (Linux) it was handed to init. A user service manager (`systemd --user`) is a
+/// real parent, not a sign of an orphan.
 fn parent_gone(p: &Proc, by_pid: &HashMap<u32, &Proc>) -> bool {
     match p.parent {
         None => true,
         Some(pp) => match by_pid.get(&pp) {
             None => true,
-            Some(parent) => parent.id.started > p.id.started || (cfg!(unix) && (pp == 1 || short_name(&parent.name) == "systemd")),
+            Some(parent) => parent.id.started > p.id.started || (cfg!(unix) && pp == 1),
         },
     }
 }
@@ -252,20 +271,28 @@ fn helper_label(p: &Proc) -> String {
 }
 
 /// Processes a left-behind helper tree may consist of: the launcher chain (`cmd`, `node`),
-/// console hosts and the browsers a devtools server drives. A tree with anything else in it
-/// (a live `claude`, a shell someone works in) is never offered for cleanup.
-const HELPER_TREE: [&str; 5] = ["node", "cmd", "conhost", "chrome", "chrome-headless-shell"];
+/// console hosts and the headless browsers a devtools server drives. A tree with anything
+/// else in it (a live `claude`, a shell someone works in, a visible browser window) is
+/// never offered for cleanup.
+fn allowed_in_helper_tree(p: &Proc) -> bool {
+    match short_name(&p.name).to_lowercase().as_str() {
+        "node" | "cmd" | "conhost" | "chrome-headless-shell" => true,
+        "chrome" => p.cmd.contains("--headless"),
+        _ => false,
+    }
+}
 
 /// Trees whose root lost its parent, that contain a helper server and nothing but the
-/// processes of `HELPER_TREE`, and that are old enough not to be a starting session.
+/// processes `allowed_in_helper_tree` accepts, no session process, and that are old enough
+/// not to be a starting session.
 fn orphans(procs: &[Proc], by_pid: &HashMap<u32, &Proc>, kids: &HashMap<u32, Vec<&Proc>>, now: u64) -> Vec<Orphan> {
     let mut list: Vec<Orphan> = procs
         .iter()
-        .filter(|p| HELPER_TREE[..2].contains(&short_name(&p.name).to_lowercase().as_str()) && parent_gone(p, by_pid) && now.saturating_sub(p.id.started) >= ORPHAN_MIN_AGE_SECS)
+        .filter(|p| matches!(short_name(&p.name).to_lowercase().as_str(), "node" | "cmd") && parent_gone(p, by_pid) && now.saturating_sub(p.id.started) >= ORPHAN_MIN_AGE_SECS)
         .filter_map(|root| {
             let tree: Vec<&Proc> = subtree(root.id.pid, kids).iter().filter_map(|x| by_pid.get(x).copied()).collect();
             let helper = tree.iter().find(|p| is_helper(p))?;
-            if !tree.iter().all(|p| HELPER_TREE.contains(&short_name(&p.name).to_lowercase().as_str())) {
+            if !tree.iter().all(|p| allowed_in_helper_tree(p) && !is_session(p)) {
                 return None;
             }
             Some(Orphan { label: helper_label(helper), bytes: tree.iter().map(|p| p.bytes).sum(), started: root.id.started, ids: tree.iter().map(|p| p.id).collect() })
@@ -273,6 +300,14 @@ fn orphans(procs: &[Proc], by_pid: &HashMap<u32, &Proc>, kids: &HashMap<u32, Vec
         .collect();
     list.sort_by(|a, b| b.bytes.cmp(&a.bytes));
     list
+}
+
+/// The processes that count as left-behind helpers in `procs` right now: a cleanup ends only
+/// what was shown to Max *and* still qualifies on a fresh process table.
+pub fn orphan_ids(procs: &[Proc], now: u64) -> HashSet<ProcId> {
+    let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.id.pid, p)).collect();
+    let kids = children_of(procs, &by_pid);
+    orphans(procs, &by_pid, &kids, now).into_iter().flat_map(|o| o.ids).collect()
 }
 
 /// "1,4 GB" / "350 MB".
