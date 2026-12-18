@@ -134,3 +134,20 @@ fn shared_file_names_are_spelled_only_in_the_contract() {
     }
     assert!(found.is_empty(), "use team_core::state instead of spelling these out:\n{}", found.join("\n"));
 }
+
+#[test]
+fn odd_values_from_older_writers_do_not_hide_a_run_or_a_role() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lines = [
+        r#"{"number":1,"title":"a","repository":"o/r","completed":true,"pr_url":null,"total_cost_usd":null,"total_tokens":1.5,"session_count":null,"timestamp":"2026-10-14 08:00:00"}"#,
+        r#"{"title":"no number"}"#,
+    ];
+    std::fs::write(tmp.path().join(HISTORY_FILE), lines.join("\n")).unwrap();
+    let runs = read_history(tmp.path(), 10);
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].number, runs[0].total_cost_usd, runs[0].total_tokens), (1, 0.0, 0));
+    std::fs::write(tmp.path().join(status_file("qa")), r#"{"state":"working","pid":null,"detail":null,"since":5,"updated":"2026-10-14T08:00:00+02:00"}"#).unwrap();
+    let roles = read_role_statuses(tmp.path());
+    assert_eq!(roles["qa"].state, "working");
+    assert!(roles["qa"].detail.is_empty() && roles["qa"].since.is_none() && roles["qa"].updated.is_some());
+}

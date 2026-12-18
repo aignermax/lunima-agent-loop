@@ -46,11 +46,7 @@ mod tests {
         for (n, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
             let code = squeeze(code);
-            let grouped: Vec<String> = code
-                .split("crate::{")
-                .skip(1)
-                .flat_map(|rest| rest.split('}').next().unwrap_or("").split(',').map(|m| format!("crate::{m}")).collect::<Vec<_>>())
-                .collect();
+            let grouped = expand_groups(&code);
             for (path, why) in forbidden {
                 if contains_path(&code, path) || grouped.iter().any(|g| contains_path(g, path)) {
                     found.push(format!("{file}:{}: `{path}`: {why}", n + 1));
@@ -58,6 +54,17 @@ mod tests {
             }
         }
         found
+    }
+
+    /// `use std::{fs, process::Command}` → `std::fs`, `std::process::Command` (one level).
+    fn expand_groups(code: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (at, _) in code.match_indices("::{") {
+            let prefix: String = code[..at].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
+            let inner = code[at + 3..].split('}').next().unwrap_or("");
+            out.extend(inner.split(',').map(|item| format!("{prefix}::{}", item.trim_start_matches('{'))));
+        }
+        out
     }
 
     /// Drops the blanks around `::`, braces and commas, so `crate :: sys` reads `crate::sys`
@@ -107,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_guard_finds_every_spelling_of_a_violation() {
-        for bad in ["use crate::sys::github::GithubData;", "use crate::{core, sys};", "let _ = crate :: sys :: open(x);", "std::process::Command::new(\"gh\")", "use crate::{sys::agent_service::Verb};"] {
+        for bad in ["use crate::sys::github::GithubData;", "use crate::{core, sys};", "let _ = crate :: sys :: open(x);", "std::process::Command::new(\"gh\")", "use crate::{sys::agent_service::Verb};", "use std::{fs, process::Command};"] {
             assert_eq!(violations("x.rs", bad, UI_FORBIDDEN).len(), 1, "missed: {bad}");
         }
         for fine in ["// crate::sys is off limits", "use crate::core::service::Verb;", "use crate::collector::{Action, Handle};", "let system = sysinfo::System::new();"] {

@@ -419,16 +419,25 @@ struct Install<'a> {
 const WINDOWS_HELPER: &str = include_str!("scripts/install-helper.ps1");
 const LINUX_HELPER: &str = include_str!("scripts/install-helper.sh");
 
-/// Fills the `{{name}}` placeholders of a helper script. Every placeholder must be given
-/// and every value must be used: a typo in either is a bug, not an empty string.
+/// Fills the `{{name}}` placeholders of a helper script. The names given must be exactly
+/// the template's placeholders: a typo on either side is a bug, not an empty string. Values
+/// are inserted in one pass, so a value containing `{{` is never read as a placeholder.
 fn render(template: &str, values: &[(&str, String)]) -> String {
-    let mut out = template.to_string();
-    for (name, value) in values {
-        let key = format!("{{{{{name}}}}}");
-        assert!(out.contains(&key), "helper script has no placeholder {key}");
-        out = out.replace(&key, value);
+    let mut out = String::with_capacity(template.len() + 1024);
+    let mut used = std::collections::BTreeSet::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let end = rest[start..].find("}}").map(|e| start + e).expect("unterminated placeholder in helper script");
+        let name = &rest[start + 2..end];
+        let value = values.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no value for placeholder {{{{{name}}}}}"));
+        out.push_str(&rest[..start]);
+        out.push_str(&value.1);
+        used.insert(name);
+        rest = &rest[end + 2..];
     }
-    assert!(!out.contains("{{"), "helper script placeholder left unfilled");
+    out.push_str(rest);
+    let unused: Vec<_> = values.iter().map(|(n, _)| *n).filter(|n| !used.contains(n)).collect();
+    assert!(unused.is_empty(), "helper script has no placeholder for {unused:?}");
     out
 }
 

@@ -1,6 +1,6 @@
 //! `status-<role>.json` (each role's heartbeat) and `agent.pid` (the running daemon).
 
-use super::{parse_time, write_atomic};
+use super::{lenient, parse_time, write_atomic};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,12 +22,18 @@ pub fn status_file(role: &str) -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StatusFile {
+    #[serde(default, deserialize_with = "lenient")]
     role: String,
+    #[serde(default, deserialize_with = "lenient")]
     pid: u32,
     /// idle | working | paused
+    #[serde(default, deserialize_with = "lenient")]
     state: String,
+    #[serde(default, deserialize_with = "lenient")]
     detail: Map<String, Value>,
+    #[serde(default, deserialize_with = "lenient")]
     since: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
     updated: Option<String>,
 }
 

@@ -50,6 +50,18 @@ pub fn parse_time(raw: &str) -> Option<DateTime<Local>> {
     Local.from_local_datetime(&naive).earliest().or_else(|| Local.from_local_datetime(&(naive + chrono::Duration::hours(1))).earliest())
 }
 
+/// For fields of files the other program (or an older version of it) wrote: a value of
+/// the wrong type or `null` reads as the default instead of making the whole file
+/// unreadable. Use with `#[serde(default, deserialize_with = "lenient")]`.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(T::deserialize(value).unwrap_or_default())
+}
+
 /// Helper for `detail` maps: `detail!["issue" => 7, "repo" => "o/r"]`.
 #[macro_export]
 macro_rules! detail {
