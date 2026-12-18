@@ -14,8 +14,11 @@
      `msiexec /x <its ProductCode>` for copies from before the entry below existed).
      Windows lists a per-user MSI in Settings → Installed apps only when it has an entry under
      HKCU\...\Uninstall, which Windows Installer does not always write for per-user products. The
-     package writes that entry itself (component UninstallEntry) and hides the installer's own
-     one (ARPSYSTEMCOMPONENT), so the app appears exactly once and uninstalls from there. -->
+     package writes that entry itself under its own key `LunimaTeam` (component UninstallEntry;
+     not the ProductCode key, where Windows Installer would put SystemComponent=1) and hides the
+     installer's own one wherever Windows does write it (ARPSYSTEMCOMPONENT), so the app appears
+     exactly once and uninstalls from there. A major upgrade removes the old product, and with
+     it the key, before the new one writes it again with its own ProductCode. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Lunima Team"
            Manufacturer="Lunima"
@@ -44,7 +47,7 @@
           </Component>
           <!-- Settings → Installed apps: removed with the product, rewritten by every upgrade -->
           <Component Id="UninstallEntry" Guid="{C6B2E0F4-7A1D-4E58-9B3C-2D8F61A4E907}">
-            <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]">
+            <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\LunimaTeam">
               <RegistryValue Name="DisplayName" Type="string" Value="[ProductName]" KeyPath="yes" />
               <RegistryValue Name="DisplayVersion" Type="string" Value="[ProductVersion]" />
               <RegistryValue Name="Publisher" Type="string" Value="[Manufacturer]" />
