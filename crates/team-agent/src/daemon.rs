@@ -118,6 +118,8 @@ pub fn all_roles() -> Vec<Box<dyn Role>> {
 pub fn run(paths: Paths) -> i32 {
     crate::log::init(&paths.logs());
     crate::log::info(&format!("lunima-team-agent {} startet (Daten: {})", crate::VERSION, paths.root.display()));
+    // the Control Center attributes the memory of every child to the role that started it
+    team_core::children::configure(&paths.state());
     let mut login = None;
     let limit: UsageLimit = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     loop {

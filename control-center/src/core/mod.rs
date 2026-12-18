@@ -7,6 +7,8 @@ pub mod digest;
 pub mod discovery;
 pub mod health;
 pub mod logs;
+pub mod memory;
+pub mod memory_history;
 pub mod projects;
 pub mod project_autosave;
 pub mod prompts;

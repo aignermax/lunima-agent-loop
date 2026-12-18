@@ -60,6 +60,8 @@ pub enum Action {
     RunOnce(&'static str),
     /// asks the running daemon to start the weekly discovery now (trigger file)
     RequestDiscoveryRun,
+    /// ends left-behind helper processes (the memory card's cleanup), each with its start time
+    CleanupOrphans(Vec<crate::core::memory::ProcId>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,7 +93,7 @@ impl Action {
             Self::SetAgentAutostart(_) => PersistenceKey::AgentAutostart,
             Self::SetAutostart(_) => PersistenceKey::Autostart,
             Self::RequestDiscoveryRun => PersistenceKey::DiscoveryRun,
-            Self::Barrier(..) | Self::Flush(..) | Self::RefreshAll | Self::Agent(_) | Self::Terminal(_) | Self::RunOnce(_) => return None,
+            Self::Barrier(..) | Self::Flush(..) | Self::RefreshAll | Self::Agent(_) | Self::Terminal(_) | Self::RunOnce(_) | Self::CleanupOrphans(_) => return None,
         })
     }
 
@@ -103,6 +105,7 @@ impl Action {
             Action::SendChat(..) | Action::Walkthrough(..) => "Nachricht senden".into(),
             Action::AutosaveRepos(..) => "Projekte speichern".into(),
             Action::CreateConfig => "Konfiguration anlegen".into(),
+            Action::CleanupOrphans(_) => "Alte Hilfsprozesse beenden".into(),
             other => format!("{other:?}").chars().take(40).collect(),
         }
     }
@@ -151,7 +154,10 @@ pub fn start(paths: Paths, on_change: Arc<dyn Fn() + Send + Sync>) -> Handle {
     let (slow_tx, slow_rx) = mpsc::channel();
     let slow = SlowWorker { shared: shared.clone(), paths: paths.clone(), on_change: on_change.clone(), usage: Mutex::new(team_core::usage::ReportCache::default()) };
     std::thread::Builder::new().name("collector-slow".into()).spawn(move || slow.run(slow_rx)).expect("spawn slow collector");
-    let worker = Worker { shared: shared.clone(), paths, cache: PassCache::default(), on_change, slow: slow_tx, persistence_errors: BTreeMap::new() };
+    let (memory_tx, memory_rx) = mpsc::channel();
+    let memory = crate::memory_worker::MemoryWorker { shared: shared.clone(), paths: paths.clone(), on_change: on_change.clone() };
+    std::thread::Builder::new().name("collector-memory".into()).spawn(move || memory.run(memory_rx)).expect("spawn memory collector");
+    let worker = Worker { shared: shared.clone(), paths, cache: PassCache::default(), on_change, slow: slow_tx, memory: memory_tx, persistence_errors: BTreeMap::new() };
     std::thread::Builder::new().name("collector".into()).spawn(move || worker.run(rx)).expect("spawn collector");
     Handle { shared, tx }
 }
@@ -163,6 +169,8 @@ struct Worker {
     on_change: Arc<dyn Fn() + Send + Sync>,
     /// asks the slow worker for a fresh round (after an action)
     slow: Sender<()>,
+    /// asks the memory worker to measure again (after a cleanup)
+    memory: Sender<()>,
     /// A successful action clears only the failure for its own saved target.
     persistence_errors: BTreeMap<PersistenceKey, String>,
 }
@@ -448,6 +456,15 @@ impl Worker {
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 std::fs::write(dir.join(team_core::state::DISCOVERY_RUN_NOW_FILE), "").map_err(|e| e.to_string())?;
                 Ok("Discovery startet beim nächsten Zyklus des Team-Agents".into())
+            }
+            Action::CleanupOrphans(ids) => {
+                let ended = crate::sys::procs::Table::new().kill(ids);
+                let _ = self.memory.send(());
+                match ended {
+                    0 => Err("Keine der Hilfsprozesse mehr gefunden, sie sind schon beendet".into()),
+                    1 => Ok("Einen alten Hilfsprozess beendet".into()),
+                    n => Ok(format!("{n} alte Hilfsprozesse beendet")),
+                }
             }
             Action::RunOnce(role) => probes::open_terminal(&agent_service::once_command(&exe()?, role)).map(|_| format!("{} läuft im Terminal", role_label(role))),
         }

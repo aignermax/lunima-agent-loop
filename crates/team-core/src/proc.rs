@@ -215,6 +215,7 @@ fn run_guarded(mut cmd: Command, cwd: Option<&Path>, input: Option<&[u8]>, timeo
     }
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let _listed = crate::children::track(child.id());
     if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
         let data = data.to_vec();
         std::thread::spawn(move || {

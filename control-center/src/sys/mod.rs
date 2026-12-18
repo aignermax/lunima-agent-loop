@@ -5,6 +5,7 @@ pub mod process;
 pub mod autostart;
 pub mod github;
 pub mod probes;
+pub mod procs;
 
 use std::path::Path;
 use std::process::{Command, Output};

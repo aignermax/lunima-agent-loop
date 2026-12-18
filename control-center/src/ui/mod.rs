@@ -7,6 +7,7 @@ pub mod dashboard;
 pub mod discovery;
 pub mod github;
 pub mod logs;
+pub mod memory;
 pub mod overview;
 pub mod projects;
 mod project_profiles;

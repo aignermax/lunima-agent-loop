@@ -49,7 +49,8 @@ fn worker(root: &std::path::Path) -> Worker {
         busy: Mutex::new(None),
     });
     let (slow, _) = mpsc::channel();
-    Worker { shared, paths, cache: PassCache::default(), on_change: Arc::new(|| {}), slow, persistence_errors: BTreeMap::new() }
+    let (memory, _) = mpsc::channel();
+    Worker { shared, paths, cache: PassCache::default(), on_change: Arc::new(|| {}), slow, memory, persistence_errors: BTreeMap::new() }
 }
 
 #[test]
