@@ -175,7 +175,12 @@ impl eframe::App for App {
         self.projects.tick(ctx, &self.handle);
         if let Some(wait) = &self.quit_flush {
             match wait.try_recv() {
-                Ok(Ok(())) => std::process::exit(0),
+                Ok(Ok(())) => {
+                    if let Some(updater) = &self.updater {
+                        updater.postpone_before_quit();
+                    }
+                    std::process::exit(0)
+                }
                 Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.quit_flush = None; tray::cancel_quit(); self.hide_requested = false;
                 }

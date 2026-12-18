@@ -67,6 +67,18 @@ impl Worker {
     pub fn home(&self) -> PathBuf {
         self.home.clone()
     }
+    /// Quitting while the team drains for an update: withdraw the request first, or an agent
+    /// that already finished draining would stay stopped until the next start.
+    pub fn postpone_before_quit(&self) {
+        if !matches!(self.status(), Status::Waiting(..)) {
+            return;
+        }
+        self.send(Command::Cancel);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && matches!(self.status(), Status::Waiting(..) | Status::Postponing) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 fn put(state: &Mutex<Status>, s: Status) {
@@ -144,11 +156,8 @@ fn run(
                     put(&state,Status::Error("Kein Update vorbereitet. Bitte zuerst erneut prüfen.".into()));
                 }
             }
-            Command::Cancel | Command::Force => {
-                if let Some(p) = &pending {
-                    put(&state, Status::Ready(p.version.clone()));
-                }
-            }
+            // left over from a wait that already ended (its outcome is shown): nothing to do
+            Command::Cancel | Command::Force => {}
         }
     }
 }
@@ -264,9 +273,14 @@ fn apply(
                         // withdraw at once: the agent stops draining, nothing renews the request
                         let _ = std::fs::remove_file(&request);
                         // an agent that acknowledged a moment earlier exits now; the cleanup
-                        // below starts it again
+                        // below starts it again. With our acknowledgement on disk it will
+                        // exit for sure, so wait for that longer than for a mere chance.
                         let grace = Instant::now();
-                        while crate::sys::process::is_agent(pid) && grace.elapsed() < Duration::from_secs(5) {
+                        while crate::sys::process::is_agent(pid) {
+                            let limit = if acknowledged(&dir, &token, pid) { 60 } else { 5 };
+                            if grace.elapsed() >= Duration::from_secs(limit) {
+                                break;
+                            }
                             std::thread::sleep(Duration::from_millis(200));
                         }
                         return Ok(());
@@ -286,10 +300,6 @@ fn apply(
             }
         }
         model::verify(&package, p.size, &p.sha256)?;
-        // the UI stayed usable while the team finished: save what was changed meanwhile
-        let (done, wait) = mpsc::channel();
-        barrier.send(crate::collector::Action::Barrier(done, active.clone()));
-        wait.recv_timeout(Duration::from_secs(30)).map_err(|_| "Einstellungen werden noch gespeichert; bitte erneut versuchen")??;
         // Freeze cancellation under the same lock used by the button's sender. Every
         // accepted postpone request is consumed before a helper can be launched.
         {
@@ -297,8 +307,15 @@ fn apply(
             if rx.try_iter().any(|c| matches!(c, Command::Cancel)) {
                 return Ok(());
             }
+            // disables the window: nothing can be edited after the save below
             *view = Status::Handoff;
         }
+        // the window stayed usable while the team finished: save what was changed meanwhile
+        let (done, wait) = mpsc::channel();
+        barrier.send(crate::collector::Action::Barrier(done, active.clone()));
+        wait.recv_timeout(Duration::from_secs(30)).map_err(|_| "Einstellungen werden noch gespeichert; bitte erneut versuchen")??;
+        // a daemon restarted meanwhile (task restart policy) must still find the request
+        write_request()?;
         install::launch(&package, home, &token, agent.is_some())?;
         put(state, Status::Installing);
         // Hidden tray windows may stop painting. Handoff must not depend on another UI frame.

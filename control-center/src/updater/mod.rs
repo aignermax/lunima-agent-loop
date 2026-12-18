@@ -99,7 +99,7 @@ impl Worker {
                             if ui.add(force).on_hover_text("Unterbricht die laufende Arbeit; der Agent setzt sie nach dem Update fort").clicked() {
                                 self.send(worker::Command::Force);
                             }
-                            if ui.button("Verschieben").on_hover_text("Das Team arbeitet normal weiter; das Update bleibt bereit").clicked() {
+                            if ui.button("Verschieben").on_hover_text("Das Update bleibt bereit. Die laufende Aufgabe läuft weiter; Rollen, die schon pausiert haben, starten wieder, sobald sie fertig ist").clicked() {
                                 self.send(worker::Command::Cancel);
                             }
                         }
