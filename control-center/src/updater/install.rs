@@ -366,6 +366,7 @@ fn windows_eligible(exe: &str, install_dirs: &[String], registered: bool) -> boo
                 == format!("{}\\lunima-po.exe", normalize(dir).trim_end_matches('\\'))
         })
 }
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the guard is unit-tested on every platform
 fn linux_eligible(exe: &str, registered: bool) -> bool {
     registered && exe == "/usr/bin/lunima-po"
 }

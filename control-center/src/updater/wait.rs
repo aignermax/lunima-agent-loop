@@ -79,6 +79,7 @@ impl Default for Wait {
 
 impl Wait {
     /// The agent is being stopped on Max's request: its exit needs no acknowledgement.
+    #[cfg(test)]
     pub fn forced(&self) -> bool {
         self.forced
     }
