@@ -10,7 +10,15 @@
      updater points both at this folder after an update.
      The UpgradeCode is the one of the former per-machine "Lunima Team" / "Lunima Agent Loop" MSIs.
      Windows Installer does not upgrade across install contexts, so an old per-machine copy in
-     Program Files stays until it is uninstalled once (Settings → Apps). -->
+     Program Files stays until it is uninstalled once (Settings → Installed apps, or
+     `msiexec /x <its ProductCode>` for copies from before the entry below existed).
+     Windows lists a per-user MSI in Settings → Installed apps only when it has an entry under
+     HKCU\...\Uninstall, which Windows Installer does not always write for per-user products. The
+     package writes that entry itself under its own key `LunimaTeam` (component UninstallEntry;
+     not the ProductCode key, where Windows Installer would put SystemComponent=1) and hides the
+     installer's own one wherever Windows does write it (ARPSYSTEMCOMPONENT), so the app appears
+     exactly once and uninstalls from there. A major upgrade removes the old product, and with
+     it the key, before the new one writes it again with its own ProductCode. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Lunima Team"
            Manufacturer="Lunima"
@@ -19,6 +27,7 @@
            Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
@@ -35,6 +44,20 @@
           <Component Id="ControlCenterExe" Guid="{3F7A91C4-2E68-4B0D-A5C3-91E4D7B60F25}">
             <File Id="ControlCenter" Source="$(AgentBinDir)lunima-po.exe" />
             <RegistryValue Root="HKCU" Key="Software\Lunima\Lunima Team" Name="ControlCenter" Type="string" Value="[#ControlCenter]" KeyPath="yes" />
+          </Component>
+          <!-- Settings → Installed apps: removed with the product, rewritten by every upgrade -->
+          <Component Id="UninstallEntry" Guid="{C6B2E0F4-7A1D-4E58-9B3C-2D8F61A4E907}">
+            <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\LunimaTeam">
+              <RegistryValue Name="DisplayName" Type="string" Value="[ProductName]" KeyPath="yes" />
+              <RegistryValue Name="DisplayVersion" Type="string" Value="[ProductVersion]" />
+              <RegistryValue Name="Publisher" Type="string" Value="[Manufacturer]" />
+              <RegistryValue Name="DisplayIcon" Type="string" Value="[INSTALLFOLDER]lunima-po.exe,0" />
+              <RegistryValue Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" />
+              <RegistryValue Name="UninstallString" Type="string" Value="MsiExec.exe /X[ProductCode]" />
+              <RegistryValue Name="QuietUninstallString" Type="string" Value="MsiExec.exe /X[ProductCode] /qn" />
+              <RegistryValue Name="NoModify" Type="integer" Value="1" />
+              <RegistryValue Name="NoRepair" Type="integer" Value="1" />
+            </RegistryKey>
           </Component>
         </Directory>
       </Directory>
