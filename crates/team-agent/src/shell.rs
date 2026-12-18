@@ -74,7 +74,9 @@ fn run_shell_on(line: &str, cwd: &Path, timeout: Duration, env: &[(&str, &std::f
     }
     let cwd = cwd.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
+    let role = team_core::children::current_role();
     std::thread::spawn(move || {
+        team_core::children::set_role(&role);
         let _ = tx.send(run(cmd, Some(&cwd), timeout));
     });
     let hb = HEARTBEAT.with(|h| h.borrow().clone());

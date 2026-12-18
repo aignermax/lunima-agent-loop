@@ -62,6 +62,10 @@ pub struct Snapshot {
     pub usage: Option<team_core::usage::Report>,
     /// `state/limits.json`: the subscription's utilisation as the last session reported it
     pub limits: BTreeMap<String, team_core::usage::Limits>,
+    /// memory of the computer, the agent and other programs (memory worker, every 15 s)
+    pub memory: Option<super::memory::MemoryView>,
+    /// the last 24 hours, one sample per minute
+    pub memory_history: std::sync::Arc<Vec<super::memory_history::Sample>>,
 }
 
 impl Snapshot {
@@ -93,6 +97,8 @@ impl Snapshot {
             slow_refreshed: None,
             usage: None,
             limits: BTreeMap::new(),
+            memory: None,
+            memory_history: Default::default(),
         }
     }
 

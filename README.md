@@ -171,6 +171,15 @@ Health checks — each one once stopped the loop unnoticed: config/CLI present, 
 Claude login is called out), worker failure streak, **dirty clone** blocking every worker
 (→ *Als WIP sichern*: commits the changes to a local `wip/control-center-*` branch), `gh` login.
 
+**Memory card** (Übersicht → *Arbeitsspeicher*): one bar for the whole computer with the agent's
+two floors marked (yellow: no new work below this much free memory, red: running work is ended;
+`[resources]` in `team.toml`), the agent's own memory per role (each child the agent starts is
+listed in `state/children.json` with the role whose thread started it), the five largest other
+programs, the last 24 hours (`state/memory-history.json`, one sample per minute, the peak kept)
+and helper servers (MCP, codegraph) left behind by AI sessions that ended. *Beenden …* ends
+those after a second click; only a tree that lost its parent, is older than 10 minutes and
+holds nothing but `node`/`cmd`/`conhost`/browser processes counts, never a live session.
+
 The tray icon has the same colour as the traffic light; its menu offers open / pause-resume /
 run PO now / quit. Closing the window keeps the app in the tray.
 

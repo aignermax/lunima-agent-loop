@@ -10,6 +10,7 @@
 
 mod app;
 mod collector;
+mod memory_worker;
 mod screenshot;
 mod core;
 mod sys;

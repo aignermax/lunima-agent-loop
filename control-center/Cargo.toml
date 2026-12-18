@@ -25,6 +25,8 @@ semver = "1"
 sha2 = "0.10"
 tempfile = "3"
 team-core = { path = "../crates/team-core" }
+# memory overview: processes with parent, memory and command line on Windows and Linux
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

@@ -3,6 +3,7 @@
 //! Control Center reads. Native on Windows and Linux.
 
 pub mod chat;
+pub mod children;
 pub mod claude;
 pub mod codex;
 pub mod codex_hooks;

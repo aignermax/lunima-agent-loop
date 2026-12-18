@@ -163,6 +163,7 @@ pub(crate) fn run_cli(s: &Session, cli: PathBuf, args: Vec<String>, mut normaliz
     // drive …) — an autonomous agent gets none of them; a repo's own .mcp.json still works
     cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
     let mut child = cmd.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
+    let _listed = crate::children::track(child.id());
 
     let mut stdin = child.stdin.take().expect("piped stdin");
     let prompt = s.prompt.clone();

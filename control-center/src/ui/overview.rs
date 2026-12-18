@@ -36,6 +36,8 @@ pub fn show(ui: &mut Ui, s: &Snapshot, health: &Health, handle: &Handle) -> Opti
     dashboard::figures(ui, s);
     ui.add_space(10.0);
     dashboard::charts(ui, s);
+    dashboard::heading(ui, "Arbeitsspeicher");
+    super::memory::show(ui, s.memory.as_ref(), &s.memory_history, handle);
     ui.add_space(4.0);
     ui.columns(2, |c| {
         dashboard::heading(&mut c[0], "Letzte Aktivität");
