@@ -13,7 +13,8 @@ pub enum Status {
     Current,
     Downloading(String),
     Ready(String),
-    Waiting(String),
+    /// version, and what the team is still finishing ("Coder arbeitet an #345 seit 13:08")
+    Waiting(String, Vec<String>),
     Postponing,
     Handoff,
     Installing,
@@ -90,16 +91,22 @@ impl Worker {
                                 }
                             }
                         }
-                        Status::Waiting(v) => {
+                        Status::Waiting(v, busy) => {
                             ui.spinner();
-                            ui.label(format!(
-                                "Update {v}: laufende Aufgaben werden fertiggestellt …"
-                            ));
-                            if ui.button("Verschieben").clicked() {
+                            let running = if busy.is_empty() { "laufende Aufgaben werden fertiggestellt".to_string() } else { busy.join(", ") };
+                            ui.label(format!("Update {v} startet automatisch, sobald die laufende Arbeit fertig ist: {running}"));
+                            let force = egui::Button::new(RichText::new("Sofort aktualisieren").color(egui::Color32::WHITE).strong()).fill(theme::ACCENT).corner_radius(egui::CornerRadius::same(8));
+                            if ui.add(force).on_hover_text("Unterbricht die laufende Arbeit; der Agent setzt sie nach dem Update fort").clicked() {
+                                self.send(worker::Command::Force);
+                            }
+                            if ui.button("Verschieben").on_hover_text("Das Update bleibt bereit. Die laufende Aufgabe läuft weiter; Rollen, die schon pausiert haben, starten wieder, sobald sie fertig ist").clicked() {
                                 self.send(worker::Command::Cancel);
                             }
                         }
-                        Status::Postponing=>{ui.spinner();ui.label("Update verschoben · Team wird nach Abschluss der Aufgaben fortgesetzt …");}
+                        Status::Postponing => {
+                            ui.spinner();
+                            ui.label("Update wird verschoben …");
+                        }
                         Status::Handoff=>{ui.spinner();ui.label("Installation wird vorbereitet …");}
                         Status::Error(e) => {
                             ui.label(
@@ -120,13 +127,13 @@ impl Worker {
         install_now
     }
     pub fn install(&self) {
-        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = Status::Waiting("…".into());
+        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = Status::Waiting("…".into(), Vec::new());
         self.send(worker::Command::Install);
     }
     pub fn blocking(&self) -> bool {
         matches!(
             self.status(),
-            Status::Waiting(_) | Status::Postponing | Status::Handoff | Status::Installing
+            Status::Handoff | Status::Installing
         )
     }
     pub fn save_error(&self) {
@@ -162,5 +169,29 @@ mod tests {
         assert!(text.contains("Update 0.6.0 bereit"), "{text}");
         assert!(text.contains("Jetzt aktualisieren"), "{text}");
         assert!(text.contains("beim nächsten Start"), "{text}");
+    }
+
+    fn banner_text(worker: &Worker) -> String {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240., 820.)));
+        let output = ctx.run(input, |ctx| {
+            worker.banner(ctx);
+        });
+        output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        }).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn waiting_banner_names_the_running_work_and_offers_both_ways_out() {
+        let worker = Worker::fixture(Status::Waiting("0.7.0".into(), vec!["Coder arbeitet an #345 seit 13:08".into()]));
+        let text = banner_text(&worker);
+        for part in ["Update 0.7.0 startet automatisch", "Coder arbeitet an #345 seit 13:08", "Sofort aktualisieren", "Verschieben"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!worker.blocking(), "the window stays usable while the team finishes its work");
+        assert!(Worker::fixture(Status::Handoff).blocking());
     }
 }
