@@ -121,8 +121,8 @@ impl RepoClone {
     /// Linked worktree for `branch` at `path`; created from `base` if the branch is new.
     /// An existing worktree is reused **as is** (uncommitted work of a previous session stays).
     pub fn worktree(&self, path: &Path, branch: &str, base: &str) -> Result<PathBuf, String> {
-        if path.join(".git").exists() && is_orphan(path) {
-            // what a removal that stopped on a locked file left behind
+        if path.exists() && is_orphan(path) {
+            // what a removal that stopped on a locked file left behind (often without `.git`)
             remove_dir_forcefully(path)?;
         }
         if path.join(".git").exists() {
@@ -197,6 +197,10 @@ impl RepoClone {
     pub fn stash_changes(&self, wt: &Path) -> Result<String, String> {
         let name = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let message = format!("agent: left in worktree {name}");
+        // an earlier attempt saved them already and only failed to clean up (a locked file)
+        if self.git(&["stash", "list"]).is_ok_and(|list| list.lines().any(|l| l.ends_with(&message))) {
+            return Ok(message);
+        }
         // the stash commit needs an author even where no git identity is configured
         run_git(Some(wt), &["-c", "user.name=lunima-team", "-c", "user.email=lunima-team@localhost", "stash", "push", "--include-untracked", "-m", &message], false)?;
         Ok(message)
@@ -245,12 +249,27 @@ pub fn orphan_worktree_dirs(root: &Path, untouched_since: std::time::SystemTime)
     out
 }
 
+/// The administrative folder a worktree's `.git` file points to; a relative path (git's
+/// `worktree.useRelativePaths`) is relative to the worktree.
+fn admin_dir(wt: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(wt.join(".git")).ok()?;
+    let admin = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    Some(if admin.is_relative() { wt.join(admin) } else { admin })
+}
+
+/// Debris of a worktree: its `.git` file points to an administrative folder that is gone,
+/// or there is no `.git` at all. A full repository (a `.git` folder) is somebody's clone and
+/// never counts; an unreadable `.git` file neither. If a clone is deleted or moved, its
+/// worktrees count as debris too: without the clone they are no longer usable.
 fn is_orphan(dir: &Path) -> bool {
-    match std::fs::read_to_string(dir.join(".git")) {
-        Ok(text) => text.strip_prefix("gitdir:").is_some_and(|admin| !Path::new(admin.trim()).is_dir()),
-        // a full repository (a `.git` folder) is somebody's clone: never an orphan
-        Err(_) => !dir.join(".git").exists(),
+    let git = dir.join(".git");
+    if git.is_dir() {
+        return false;
     }
+    if !git.exists() {
+        return true;
+    }
+    admin_dir(dir).is_some_and(|admin| !admin.is_dir())
 }
 
 /// `remove_dir_all` that also deletes the read-only files git leaves under `.git/objects`.
@@ -262,17 +281,22 @@ pub fn remove_dir_forcefully(path: &Path) -> Result<(), String> {
 /// When a worktree was last used: its index in the clone's `.git/worktrees/<name>/`, else the
 /// folder itself.
 fn last_used(wt: &Path) -> Option<std::time::SystemTime> {
-    let admin = std::fs::read_to_string(wt.join(".git")).ok().and_then(|t| t.strip_prefix("gitdir:").map(|p| PathBuf::from(p.trim())));
-    admin.and_then(|a| std::fs::metadata(a.join("index")).ok()).or_else(|| std::fs::metadata(wt).ok()).and_then(|m| m.modified().ok())
+    admin_dir(wt).and_then(|a| std::fs::metadata(a.join("index")).ok()).or_else(|| std::fs::metadata(wt).ok()).and_then(|m| m.modified().ok())
 }
 
+/// Clears the read-only flag below `dir`, without following symbolic links or junctions
+/// (they may point out of the folder, or back up into it).
 fn clear_readonly(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
         let p = e.path();
-        if p.is_dir() {
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             clear_readonly(&p);
-        } else if let Ok(meta) = std::fs::metadata(&p) {
+        } else if let Ok(meta) = std::fs::symlink_metadata(&p) {
             let mut perm = meta.permissions();
             #[allow(clippy::permissions_set_readonly_false)]
             perm.set_readonly(false);

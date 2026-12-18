@@ -133,6 +133,8 @@ fn changes_left_in_a_worktree_are_stashed_in_the_clone_before_it_goes() {
     std::fs::write(wt.join("a.txt"), "edited, not committed").unwrap();
     std::fs::write(wt.join("new.rs"), "never committed").unwrap();
     let message = c.stash_changes(&wt).unwrap();
+    assert_eq!(c.stash_changes(&wt).unwrap(), message, "a retry adds no second stash");
+    assert_eq!(sh(&c.dir, &["stash", "list"]).lines().count(), 1);
     c.remove_worktree(&wt).unwrap();
     assert!(sh(&c.dir, &["stash", "list"]).contains(&message));
     assert!(sh(&c.dir, &["stash", "show", "--include-untracked", "--name-only", "stash@{0}"]).contains("new.rs"));
@@ -150,10 +152,16 @@ fn half_removed_worktrees_and_stray_folders_are_orphans_clones_are_not() {
     std::fs::write(half.join(".git"), format!("gitdir: {}", c.dir.join(".git/worktrees/half").display())).unwrap();
     std::fs::create_dir_all(root.join("stray").join("build")).unwrap();
     std::fs::create_dir_all(root.join("a-clone").join(".git")).unwrap();
+    // git's relative form (worktree.useRelativePaths) of a live worktree
+    let relative = c.worktree(&root.join("relative"), "agent/issue-5", "dev").unwrap();
+    std::fs::write(relative.join(".git"), "gitdir: ../../clone/.git/worktrees/relative").unwrap();
+    assert!(relative.join("../../clone/.git/worktrees/relative").is_dir(), "test setup: the relative path is right");
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     let names: Vec<_> = orphan_worktree_dirs(&root, later).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
     assert_eq!(names, vec!["half", "stray"]);
     assert!(orphan_worktree_dirs(&root, std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).is_empty(), "touched within the hour: kept");
+    // the usual leftover: the locked index folder only, `.git` already gone
+    std::fs::remove_file(half.join(".git")).unwrap();
     let again = c.worktree(&half, "agent/issue-2", "dev").unwrap();
     assert!(again.join("a.txt").exists() && !again.join(".codegraph").exists(), "the same issue gets a fresh worktree in place of the debris");
     remove_dir_forcefully(&root.join("stray")).unwrap();
